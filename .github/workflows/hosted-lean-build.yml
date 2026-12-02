@@ -34,6 +34,9 @@ jobs:
           [[lean_lib]]
           name = "Fixture"
           EOF
+          cat > lake-manifest.json <<'EOF'
+          {"version":"1.3.0","packagesDir":".lake/packages","packages":[],"name":"fixture","lakeDir":".lake","fixedToolchain":false}
+          EOF
           printf '%s\n' 'theorem witness : (2 : Nat) = 2 := rfl' > Fixture.lean
 
       - name: Build the valid theorem
