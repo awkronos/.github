@@ -1,0 +1,20 @@
+name: Hosted Lean build
+description: Set up the workspace Lean toolchain and capture a default Lake build for the caller's proof audit.
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Lean toolchain and Mathlib cache
+      uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1.7.1
+      with:
+        auto-config: "true"
+        build: "false"
+        test: "false"
+        lint: "false"
+
+    - name: Build default targets
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        set -o pipefail
+        lake build 2>&1 | tee lake-build.log
