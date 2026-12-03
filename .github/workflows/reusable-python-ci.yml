@@ -11,10 +11,20 @@ on:
         description: Working directory for install, lint, and tests
         type: string
         default: "."
+      cache:
+        description: Package cache mode for actions/setup-python (empty to disable)
+        type: string
+        default: "pip"
+      cache-dependency-path:
+        description: Dependency file glob(s) hashed into the Python cache key
+        type: string
+        default: |
+          **/requirements*.txt
+          **/pyproject.toml
       install-command:
         description: Dependency installation command
         type: string
-        default: "python -m pip install --upgrade pip && if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; elif [ -f pyproject.toml ]; then pip install -e '.[dev]' || pip install -e .; fi"
+        default: "python -m pip install --upgrade pip && if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; elif [ -f pyproject.toml ]; then pip install -e '.[dev]' || pip install -e .; elif [ -f requirements.txt ]; then pip install -r requirements.txt; fi"
       lint-command:
         description: Lint command (empty to skip)
         type: string
@@ -27,6 +37,9 @@ on:
         description: Job timeout in minutes
         type: number
         default: 15
+
+permissions:
+  contents: read
 
 jobs:
   python-ci:
@@ -48,7 +61,8 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ inputs.python-version }}
-          cache: pip
+          cache: ${{ inputs.cache }}
+          cache-dependency-path: ${{ inputs.cache-dependency-path }}
 
       - name: Install dependencies
         run: ${{ inputs.install-command }}

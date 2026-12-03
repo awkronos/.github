@@ -28,6 +28,9 @@ on:
         type: number
         default: 20
 
+permissions:
+  contents: read
+
 jobs:
   node-pnpm-ci:
     runs-on: ubuntu-latest

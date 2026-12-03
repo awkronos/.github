@@ -16,6 +16,9 @@ on:
         type: number
         default: 25
 
+permissions:
+  contents: read
+
 jobs:
   swift-ci:
     runs-on: macos-15

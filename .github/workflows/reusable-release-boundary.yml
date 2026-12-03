@@ -7,6 +7,14 @@ on:
         description: Space-separated public-facing paths to scan for internal name leaks
         type: string
         default: "README.md docs"
+      banned-names:
+        description: Space-separated internal identifiers forbidden on public surfaces
+        type: string
+        default: "GodelLoop KagamiTop"
+      extensions:
+        description: Space-separated file extensions to scan inside directories
+        type: string
+        default: ".md .txt .html .tsx .ts"
       allow-internal-names:
         description: Set true only for private internal tooling repositories
         type: boolean
@@ -15,6 +23,9 @@ on:
         description: Job timeout in minutes
         type: number
         default: 10
+
+permissions:
+  contents: read
 
 jobs:
   release-boundary:
@@ -28,29 +39,53 @@ jobs:
         if: ${{ !inputs.allow-internal-names }}
         env:
           SCAN_PATHS: ${{ inputs.paths }}
+          BANNED_NAMES: ${{ inputs.banned-names }}
+          SCAN_EXTENSIONS: ${{ inputs.extensions }}
         run: |
           python3 - <<'PY'
           import os, re, sys
           from pathlib import Path
 
-          banned = re.compile(r"\b(GodelLoop|KagamiTop)\b")
+          SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__"}
+          tokens = [t for t in os.environ.get("BANNED_NAMES", "").split() if t]
+          if not tokens:
+              print("Release boundary check failed: BANNED_NAMES must not be empty")
+              sys.exit(1)
+          banned = re.compile(r"\b(" + "|".join(re.escape(t) for t in tokens) + r")\b")
+          extensions = {e for e in os.environ.get("SCAN_EXTENSIONS", "").split() if e}
+          if not extensions:
+              print("Release boundary check failed: SCAN_EXTENSIONS must not be empty")
+              sys.exit(1)
           paths = [p for p in os.environ.get("SCAN_PATHS", "").split() if p]
           hits = []
+          scanned = 0
           for root_str in paths:
               root = Path(root_str)
               if not root.exists():
                   continue
-              files = [root] if root.is_file() else [f for f in root.rglob("*") if f.is_file() and f.suffix in {".md", ".txt", ".html", ".tsx", ".ts"}]
+              if root.is_file():
+                  files = [root]
+              else:
+                  files = [
+                      f for f in sorted(root.rglob("*"))
+                      if f.is_file()
+                      and f.suffix in extensions
+                      and not any(part in SKIP_DIRS for part in f.relative_to(root).parts)
+                  ]
               for f in files:
+                  scanned += 1
                   text = f.read_text(encoding="utf-8", errors="ignore")
                   for i, line in enumerate(text.splitlines(), 1):
                       m = banned.search(line)
                       if m:
                           hits.append(f"{f}:{i}: internal name '{m.group(0)}'")
+          if scanned == 0:
+              print(f"Release boundary check failed: no scannable files matched {paths}")
+              sys.exit(1)
           if hits:
-              print("Release boundary check failed:")
+              print(f"Release boundary check failed ({len(hits)} hit(s)):")
               for h in hits[:50]:
                   print("  ", h)
               sys.exit(1)
-          print(f"Release boundary check passed across: {paths}")
+          print(f"Release boundary check passed across {scanned} file(s) in: {paths}")
           PY
