@@ -15,6 +15,10 @@ on:
         description: Portable guard command (runs on the lightweight self-hosted CI pool without blocking Lean build runners)
         type: string
         required: true
+      fetch-depth:
+        description: Git checkout depth (pass 0 when guards inspect full commit/attic history)
+        type: number
+        default: 1
       runs-on:
         description: JSON-encoded runner label array (defaults to self-hosted lightweight CI pool; pass '["self-hosted", "lean"]' if the guard requires Lean)
         type: string
@@ -29,29 +33,54 @@ permissions:
 
 jobs:
   lean-guards:
+    permissions:
+      contents: read
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     env:
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       PIP_NO_INPUT: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ inputs.fetch-depth }}
 
       - name: Configure hermetic git identity and isolated caches
         working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
           gitconfig="${RUNNER_TEMP}/gitconfig"
+          mkdir -p \
+            "${RUNNER_TEMP}/pip-cache" \
+            "${RUNNER_TEMP}/uv-cache" \
+            "${RUNNER_TEMP}/uv-tools" \
+            "${RUNNER_TEMP}/uv-tool-bin" \
+            "${RUNNER_TEMP}/pytest-tmp" \
+            "${RUNNER_TEMP}/pycache" \
+            "${RUNNER_TEMP}/ruff-cache" \
+            "${RUNNER_TEMP}/mypy-cache" \
+            "${RUNNER_TEMP}/xdg-cache"
           git config --file "$gitconfig" user.name "Awkronos CI"
           git config --file "$gitconfig" user.email "ci@awkronos.com"
           {
             echo "PIP_CACHE_DIR=${RUNNER_TEMP}/pip-cache"
             echo "UV_CACHE_DIR=${RUNNER_TEMP}/uv-cache"
+            echo "UV_TOOL_DIR=${RUNNER_TEMP}/uv-tools"
+            echo "UV_TOOL_BIN_DIR=${RUNNER_TEMP}/uv-tool-bin"
+            echo "PYTEST_DEBUG_TEMPROOT=${RUNNER_TEMP}/pytest-tmp"
+            echo "PYTHONPYCACHEPREFIX=${RUNNER_TEMP}/pycache"
+            echo "RUFF_CACHE_DIR=${RUNNER_TEMP}/ruff-cache"
+            echo "MYPY_CACHE_DIR=${RUNNER_TEMP}/mypy-cache"
+            echo "XDG_CACHE_HOME=${RUNNER_TEMP}/xdg-cache"
             echo "GIT_CONFIG_GLOBAL=${gitconfig}"
+            echo "GIT_CONFIG_NOSYSTEM=1"
+            echo "GIT_TERMINAL_PROMPT=0"
             echo "GIT_AUTHOR_NAME=Awkronos CI"
             echo "GIT_AUTHOR_EMAIL=ci@awkronos.com"
             echo "GIT_COMMITTER_NAME=Awkronos CI"
@@ -62,6 +91,9 @@ jobs:
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
           enable-cache: false
+          cache-local-path: ${{ runner.temp }}/uv-cache
+          tool-dir: ${{ runner.temp }}/uv-tools
+          tool-bin-dir: ${{ runner.temp }}/uv-tool-bin
 
       - name: Provision isolated Python environment
         working-directory: ${{ github.workspace }}
@@ -76,7 +108,10 @@ jobs:
           rm -rf "$venv"
           uv venv "$venv" --python "$PYTHON_VERSION" --seed
           echo "$venv/bin" >> "$GITHUB_PATH"
-          echo "VIRTUAL_ENV=$venv" >> "$GITHUB_ENV"
+          {
+            echo "VIRTUAL_ENV=$venv"
+            echo "UV_PROJECT_ENVIRONMENT=$venv"
+          } >> "$GITHUB_ENV"
           "$venv/bin/python" -V
 
       - name: Run portable Lean structural & receipt guards
