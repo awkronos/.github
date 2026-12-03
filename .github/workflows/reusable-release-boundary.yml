@@ -19,6 +19,10 @@ on:
         description: Set true only for private internal tooling repositories
         type: boolean
         default: false
+      concurrency-key:
+        description: Optional disambiguator when calling this reusable workflow multiple times in one caller workflow
+        type: string
+        default: "default"
       runs-on:
         description: JSON-encoded runner label array
         type: string
@@ -27,6 +31,10 @@ on:
         description: Job timeout in minutes
         type: number
         default: 10
+
+concurrency:
+  group: reusable-release-boundary-${{ github.repository }}-${{ github.workflow }}-${{ inputs.paths }}-${{ inputs.concurrency-key }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -50,14 +58,23 @@ jobs:
         run: |
           set -euo pipefail
           gitconfig="${RUNNER_TEMP}/gitconfig"
-          mkdir -p "${RUNNER_TEMP}/pycache"
+          mkdir -p "${RUNNER_TEMP}/tmp" "${RUNNER_TEMP}/pycache" "${RUNNER_TEMP}/xdg-cache"
           git config --file "$gitconfig" user.name "Awkronos CI"
           git config --file "$gitconfig" user.email "ci@awkronos.com"
           {
+            echo "TMPDIR=${RUNNER_TEMP}/tmp"
+            echo "TMP=${RUNNER_TEMP}/tmp"
+            echo "TEMP=${RUNNER_TEMP}/tmp"
+            echo "XDG_CACHE_HOME=${RUNNER_TEMP}/xdg-cache"
             echo "PYTHONPYCACHEPREFIX=${RUNNER_TEMP}/pycache"
+            echo "COPYFILE_DISABLE=1"
             echo "GIT_CONFIG_GLOBAL=${gitconfig}"
             echo "GIT_CONFIG_NOSYSTEM=1"
             echo "GIT_TERMINAL_PROMPT=0"
+            echo "GIT_AUTHOR_NAME=Awkronos CI"
+            echo "GIT_AUTHOR_EMAIL=ci@awkronos.com"
+            echo "GIT_COMMITTER_NAME=Awkronos CI"
+            echo "GIT_COMMITTER_EMAIL=ci@awkronos.com"
           } >> "$GITHUB_ENV"
 
       - name: Public-surface voice & internal-name hygiene check
@@ -89,7 +106,16 @@ jobs:
           hits = []
           scanned = 0
           for root_str in paths:
-              root = Path(root_str)
+              raw_root = Path(root_str)
+              if raw_root.is_absolute() or ".." in raw_root.parts:
+                  print(f"Release boundary check failed: invalid scan path {root_str!r} (must stay within workspace)")
+                  sys.exit(1)
+              norm_str = root_str
+              while norm_str.startswith("./") and norm_str != ".":
+                  norm_str = norm_str[2:]
+              root = Path(norm_str or ".")
+              if root != Path(".") and any(Path(*root.parts[:idx]).is_symlink() for idx in range(1, len(root.parts) + 1)):
+                  continue
               if root.is_symlink() or not root.exists():
                   continue
               if root.is_file():

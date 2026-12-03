@@ -15,6 +15,10 @@ on:
         description: Enable actions/cache for SwiftPM build artifacts
         type: boolean
         default: true
+      concurrency-key:
+        description: Optional disambiguator when calling this reusable workflow multiple times in one caller workflow
+        type: string
+        default: "default"
       runs-on:
         description: JSON-encoded runner label array (pass '["self-hosted", "macOS", "ARM64", "xcode"]' when full Xcode is required)
         type: string
@@ -23,6 +27,10 @@ on:
         description: Job timeout in minutes
         type: number
         default: 25
+
+concurrency:
+  group: reusable-swift-ci-${{ github.repository }}-${{ github.workflow }}-${{ inputs.working-directory }}-${{ inputs.concurrency-key }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -58,7 +66,10 @@ jobs:
             echo "SWIFTPM_MODULECACHE_OVERRIDE=${swift_mod}"
             echo "CLANG_MODULE_CACHE_PATH=${clang_mod}"
             echo "TMPDIR=${swift_tmp}"
+            echo "TMP=${swift_tmp}"
+            echo "TEMP=${swift_tmp}"
             echo "XDG_CACHE_HOME=${xdg_cache}"
+            echo "COPYFILE_DISABLE=1"
             echo "GIT_CONFIG_GLOBAL=${gitconfig}"
             echo "GIT_CONFIG_NOSYSTEM=1"
             echo "GIT_TERMINAL_PROMPT=0"
@@ -80,4 +91,12 @@ jobs:
             swift-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build and test
-        run: ${{ inputs.test-command }}
+        env:
+          TEST_COMMAND: ${{ inputs.test-command }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${TEST_COMMAND//[[:space:]]/}" ]]; then
+            echo "::error::test-command must not be empty" >&2
+            exit 1
+          fi
+          bash --noprofile --norc -eo pipefail -c "$TEST_COMMAND"

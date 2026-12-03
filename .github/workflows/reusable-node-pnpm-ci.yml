@@ -31,6 +31,10 @@ on:
         description: Lockfile glob hashed when cache is enabled
         type: string
         default: "**/pnpm-lock.yaml"
+      concurrency-key:
+        description: Optional disambiguator when calling this reusable workflow multiple times in one caller workflow
+        type: string
+        default: "default"
       runs-on:
         description: JSON-encoded runner label array
         type: string
@@ -39,6 +43,10 @@ on:
         description: Job timeout in minutes
         type: number
         default: 20
+
+concurrency:
+  group: reusable-node-pnpm-ci-${{ github.repository }}-${{ github.workflow }}-${{ inputs.working-directory }}-${{ inputs.node-version }}-${{ inputs.concurrency-key }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -49,8 +57,6 @@ jobs:
       contents: read
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
-    env:
-      NODE_OPTIONS: "--max-old-space-size=${{ inputs.max-old-space-size }}"
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -62,10 +68,18 @@ jobs:
 
       - name: Isolate per-job Node, pnpm, and git state
         working-directory: ${{ github.workspace }}
+        env:
+          MAX_OLD_SPACE_SIZE: ${{ inputs.max-old-space-size }}
         run: |
           set -euo pipefail
+          max_heap="${MAX_OLD_SPACE_SIZE-4096}"
+          if [[ ! "$max_heap" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid max-old-space-size input (expected positive integer MB): ${max_heap}" >&2
+            exit 1
+          fi
           gitconfig="${RUNNER_TEMP}/gitconfig"
           mkdir -p \
+            "${RUNNER_TEMP}/tmp" \
             "${RUNNER_TEMP}/pnpm-home" \
             "${RUNNER_TEMP}/npm-cache" \
             "${RUNNER_TEMP}/corepack" \
@@ -74,6 +88,11 @@ jobs:
           git config --file "$gitconfig" user.name "Awkronos CI"
           git config --file "$gitconfig" user.email "ci@awkronos.com"
           {
+            echo "TMPDIR=${RUNNER_TEMP}/tmp"
+            echo "TMP=${RUNNER_TEMP}/tmp"
+            echo "TEMP=${RUNNER_TEMP}/tmp"
+            echo "COPYFILE_DISABLE=1"
+            echo "NODE_OPTIONS=--max-old-space-size=${max_heap}"
             echo "PNPM_HOME=${RUNNER_TEMP}/pnpm-home"
             echo "npm_config_cache=${RUNNER_TEMP}/npm-cache"
             echo "COREPACK_HOME=${RUNNER_TEMP}/corepack"
@@ -105,7 +124,15 @@ jobs:
               print(f"Invalid pnpm-version input: {requested!r}", file=sys.stderr)
               sys.exit(1)
 
-          workdir = Path(os.environ.get("WORKING_DIRECTORY", ".") or ".")
+          raw_workdir = (os.environ.get("WORKING_DIRECTORY", ".") or ".").strip() or "."
+          workdir = Path(raw_workdir)
+          if workdir.is_absolute() or ".." in workdir.parts:
+              print(f"Invalid working-directory input: {raw_workdir!r}", file=sys.stderr)
+              sys.exit(1)
+          if workdir != Path(".") and any(Path(*workdir.parts[:idx]).is_symlink() for idx in range(1, len(workdir.parts) + 1)):
+              print(f"Symlinked working-directory input is forbidden: {raw_workdir!r}", file=sys.stderr)
+              sys.exit(1)
+
           candidates = []
           if workdir != Path("."):
               candidates.append(workdir / "package.json")
@@ -149,4 +176,12 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Verify
-        run: ${{ inputs.verify-command }}
+        env:
+          VERIFY_COMMAND: ${{ inputs.verify-command }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${VERIFY_COMMAND//[[:space:]]/}" ]]; then
+            echo "::error::verify-command must not be empty" >&2
+            exit 1
+          fi
+          bash --noprofile --norc -eo pipefail -c "$VERIFY_COMMAND"

@@ -6,6 +6,7 @@ require "yaml"
 ROOT = File.expand_path("..", __dir__)
 WORKFLOWS_DIR = File.join(ROOT, ".github/workflows")
 ACTIONS_DIR = File.join(ROOT, ".github/actions")
+TEMPLATES_DIR = File.join(ROOT, "workflow-templates")
 
 EXPECTED_REUSABLES = %w[
   reusable-lean-guard-ci.yml
@@ -18,6 +19,8 @@ EXPECTED_REUSABLES = %w[
 DEFAULT_SELF_HOSTED_LABELS = %w[self-hosted macOS ARM64 light ci-pool].freeze
 HOSTED_RUNNER_RE = /\b(?:ubuntu|macos|windows)-(?:latest|[0-9]+(?:\.[0-9]+)?)\b/i
 PINNED_ACTION_RE = /\A[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}\z/
+MAIN_SHA_KEY_EXPR = "github.ref == 'refs/heads/main' && github.sha || github.ref"
+MAIN_CANCEL_EXPR = "${{ github.ref != 'refs/heads/main' }}"
 
 def assert_true(cond, message)
   abort "CONTRACT FAILURE: #{message}" unless cond
@@ -46,33 +49,224 @@ def collect_strings(node, out = [])
   out
 end
 
+# Validates SHA-keyed main concurrency, least-privilege permissions, 40-hex SHA action pins,
+# self-hosted runner labels, and zero inline ${{ }} in any `run:` block. Returns an array of violations.
+def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
+  errors = []
+  unless data.is_a?(Hash)
+    return ["#{label}: workflow YAML did not parse as a mapping"]
+  end
+
+  if require_workflow_call
+    on_cfg = data["on"] || data[true]
+    unless on_cfg.is_a?(Hash) && on_cfg.keys == ["workflow_call"]
+      errors << "#{label}: must trigger exclusively on workflow_call"
+    end
+  end
+
+  if data["permissions"] != { "contents" => "read" }
+    errors << "#{label}: top-level permissions must be {contents: read}"
+  end
+
+  if collect_strings(data).any? { |s| s.match?(HOSTED_RUNNER_RE) }
+    errors << "#{label}: must not reference GitHub-hosted runner labels"
+  end
+
+  conc = data["concurrency"]
+  if !conc.is_a?(Hash)
+    errors << "#{label}: missing top-level concurrency mapping"
+  else
+    group = conc["group"].to_s
+    cancel = conc["cancel-in-progress"]
+    unless group.include?(MAIN_SHA_KEY_EXPR)
+      errors << "#{label}: concurrency.group must key refs/heads/main on github.sha (#{MAIN_SHA_KEY_EXPR}), got #{group.inspect}"
+    end
+    unless cancel == MAIN_CANCEL_EXPR
+      errors << "#{label}: concurrency.cancel-in-progress must be #{MAIN_CANCEL_EXPR.inspect}, got #{cancel.inspect}"
+    end
+  end
+
+  jobs = data["jobs"]
+  if !jobs.is_a?(Hash) || jobs.empty?
+    errors << "#{label}: must define at least one job"
+  else
+    jobs.each do |job_id, job|
+      if job["permissions"] != { "contents" => "read" }
+        errors << "#{label}: job #{job_id} must declare permissions {contents: read}"
+      end
+      job_env = job["env"]
+      if job_env.is_a?(Hash) && job_env.values.any? { |v| v.to_s.include?("${{") }
+        errors << "#{label}: job #{job_id} env must not interpolate unvalidated ${{ }} expressions before checkout/setup steps"
+      end
+      steps = job["steps"].to_a
+      steps.each do |step|
+        if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
+          errors << "#{label}: step #{step["name"].inspect} must pin uses to 40-hex SHA, got #{step["uses"].inspect}"
+        end
+        if step.key?("run") && step["run"].to_s.include?("${{")
+          errors << "#{label}: step #{step["name"].inspect} must never interpolate ${{ }} directly inside run: (use env: indirection)"
+        end
+      end
+    end
+  end
+
+  errors
+end
+
+# Self-test the validator against synthetic valid and defective workflow/template fixtures
+# so workflow-templates/** and concurrency/injection gates are non-vacuous even when workflow-templates/ is empty.
+valid_template_fixture = YAML.safe_load(<<~YAML, aliases: false)
+  name: Template Fixture
+  on:
+    push:
+      branches: [main]
+    pull_request:
+  concurrency:
+    group: ci-${{ github.repository }}-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+    cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  permissions:
+    contents: read
+  jobs:
+    verify:
+      permissions:
+        contents: read
+      runs-on: [self-hosted, macOS, ARM64, light, ci-pool]
+      steps:
+        - name: Checkout
+          uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        - name: Check
+          env:
+            CMD: "pytest -q"
+          run: bash --noprofile --norc -eo pipefail -c "$CMD"
+YAML
+assert_true(
+  audit_workflow_or_template_doc("valid-template.yml", valid_template_fixture, require_workflow_call: false).empty?,
+  "valid template fixture must pass audit_workflow_or_template_doc"
+)
+
+[
+  [
+    "missing-sha-main-key",
+    valid_template_fixture.merge(
+      "concurrency" => {
+        "group" => "ci-${{ github.ref }}",
+        "cancel-in-progress" => "${{ github.ref != 'refs/heads/main' }}"
+      }
+    ),
+    "concurrency.group must key refs/heads/main on github.sha"
+  ],
+  [
+    "cancel-main-true",
+    valid_template_fixture.merge(
+      "concurrency" => {
+        "group" => "ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}",
+        "cancel-in-progress" => true
+      }
+    ),
+    "concurrency.cancel-in-progress"
+  ],
+  [
+    "inline-run-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Bad", "run" => "echo ${{ inputs.cmd }}" }
+          ]
+        )
+      }
+    ),
+    "must never interpolate ${{ }} directly inside run:"
+  ],
+  [
+    "unpinned-action",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "BadPin", "uses" => "actions/checkout@v4" }
+          ]
+        )
+      }
+    ),
+    "must pin uses to 40-hex SHA"
+  ],
+  [
+    "hosted-runner",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("runs-on" => "ubuntu-latest")
+      }
+    ),
+    "must not reference GitHub-hosted runner labels"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
 # Ensure no stray push/pull_request workflows exist in .github/workflows/ (public repo + org pool rules).
 all_workflow_files = Dir.glob(File.join(WORKFLOWS_DIR, "*.{yml,yaml}")).map { |p| File.basename(p) }.sort
 assert_true(
   all_workflow_files == EXPECTED_REUSABLES,
   "expected exact workflow set #{EXPECTED_REUSABLES.inspect}, got #{all_workflow_files.inspect}"
 )
-assert_true(
-  !Dir.exist?(File.join(ROOT, "workflow-templates")) ||
-    Dir.glob(File.join(ROOT, "workflow-templates/**/*.{yml,yaml}")).empty?,
-  "workflow-templates/ must remain empty or pass full self-hosted + least-privilege audit"
-)
 
-# Audit composite actions for 40-hex SHA pinning and zero hosted-runner references.
-Dir.glob(File.join(ACTIONS_DIR, "*/action.{yml,yaml}")).sort.each do |action_path|
+# Audit workflow-templates/** if any exist: every template must pass full SHA-keyed main concurrency,
+# zero inline run interpolation, 40-hex SHA action pinning, and self-hosted runner checks.
+if Dir.exist?(TEMPLATES_DIR)
+  Dir.glob(File.join(TEMPLATES_DIR, "**/*.{yml,yaml}")).sort.each do |tpl_path|
+    rel_tpl = tpl_path.sub("#{ROOT}/", "")
+    tpl_raw = File.read(tpl_path)
+    assert_true(!tpl_raw.match?(/^\s*\t/), "#{rel_tpl}: tab indentation is forbidden in YAML")
+    tpl_doc = YAML.safe_load(tpl_raw, aliases: false)
+    errs = audit_workflow_or_template_doc(rel_tpl, tpl_doc, require_workflow_call: false)
+    assert_true(errs.empty?, errs.join("\n"))
+  end
+end
+
+# Audit composite actions for 40-hex SHA pinning, zero hosted-runner references, and zero inline ${{ }} in run: blocks.
+action_files = Dir.glob(File.join(ACTIONS_DIR, "**/action.{yml,yaml}")).sort
+assert_true(!action_files.empty?, "expected at least hosted-lean-build composite action under .github/actions/")
+action_files.each do |action_path|
   rel_action = action_path.sub("#{ROOT}/", "")
   action_doc = YAML.safe_load(File.read(action_path), aliases: false)
   assert_true(
     collect_strings(action_doc).none? { |s| s.match?(HOSTED_RUNNER_RE) },
     "#{rel_action}: must not contain hosted-runner references"
   )
-  action_doc.dig("runs", "steps").to_a.each do |step|
-    next unless step.key?("uses")
+  steps = action_doc.dig("runs", "steps").to_a
+  assert_true(!steps.empty?, "#{rel_action}: composite action must declare steps")
+  steps.each do |step|
+    if step.key?("uses")
+      assert_true(
+        step["uses"].to_s.match?(PINNED_ACTION_RE),
+        "#{rel_action}: step #{step["name"].inspect} must pin action to 40-hex SHA, got #{step["uses"].inspect}"
+      )
+    end
+    if step.key?("run")
+      assert_true(
+        !step["run"].to_s.include?("${{"),
+        "#{rel_action}: step #{step["name"].inspect} must pass inputs via env: rather than inline ${{ }} in run:"
+      )
+    end
+  end
+end
 
-    assert_true(
-      step["uses"].to_s.match?(PINNED_ACTION_RE),
-      "#{rel_action}: step #{step["name"].inspect} must pin action to 40-hex SHA, got #{step["uses"].inspect}"
-    )
+# Helper simulating GitHub Actions concurrency group evaluation on main vs PR refs.
+def eval_concurrency_group(group_expr, ctx)
+  group_expr.gsub(/\$\{\{\s*(.*?)\s*\}\}/) do
+    inner = Regexp.last_match(1)
+    if inner == MAIN_SHA_KEY_EXPR
+      ctx.fetch("github.ref") == "refs/heads/main" ? ctx.fetch("github.sha") : ctx.fetch("github.ref")
+    elsif ctx.key?(inner)
+      ctx.fetch(inner)
+    else
+      "default"
+    end
   end
 end
 
@@ -86,19 +280,8 @@ all_workflow_files.each do |name|
   data = YAML.safe_load(raw, aliases: false)
   parsed[name] = data
 
-  on_cfg = workflow_on(data)
-  assert_true(
-    on_cfg.is_a?(Hash) && on_cfg.keys == ["workflow_call"],
-    "#{name}: must trigger exclusively on workflow_call, got #{on_cfg.inspect}"
-  )
-  assert_true(
-    data["permissions"] == { "contents" => "read" },
-    "#{name}: must declare top-level least-privilege permissions {contents: read}, got #{data["permissions"].inspect}"
-  )
-  assert_true(
-    collect_strings(data).none? { |s| s.match?(HOSTED_RUNNER_RE) },
-    "#{name}: must not reference GitHub-hosted runner labels anywhere in workflow definition"
-  )
+  errs = audit_workflow_or_template_doc(name, data, require_workflow_call: true)
+  assert_true(errs.empty?, errs.join("\n"))
 
   inputs = workflow_inputs(data)
   assert_true(inputs.key?("timeout-minutes"), "#{name}: must declare timeout-minutes input")
@@ -113,14 +296,40 @@ all_workflow_files.each do |name|
     runs_on_default == DEFAULT_SELF_HOSTED_LABELS,
     "#{name}: runs-on default must be #{DEFAULT_SELF_HOSTED_LABELS.inspect}, got #{runs_on_default.inspect}"
   )
+  assert_true(
+    inputs.dig("concurrency-key", "type") == "string" && inputs.dig("concurrency-key", "default") == "default",
+    "#{name}: must declare optional concurrency-key input defaulting to 'default'"
+  )
+
+  # Verify SHA-keyed main concurrency semantics: two main commits produce distinct concurrency groups
+  # (so pending main runs never coalesce/evict), while two pushes to the same PR ref share one group.
+  group_expr = data.dig("concurrency", "group").to_s
+  %w[github.repository github.workflow inputs.concurrency-key].each do |token|
+    assert_true(
+      group_expr.include?(token),
+      "#{name}: concurrency.group must include #{token} to isolate repos/workflows/sibling calls, got #{group_expr.inspect}"
+    )
+  end
+  base_ctx = {
+    "github.repository" => "awkronos/example",
+    "github.workflow" => "CI",
+    "inputs.concurrency-key" => "default"
+  }
+  main_g1 = eval_concurrency_group(group_expr, base_ctx.merge("github.ref" => "refs/heads/main", "github.sha" => "a" * 40))
+  main_g2 = eval_concurrency_group(group_expr, base_ctx.merge("github.ref" => "refs/heads/main", "github.sha" => "b" * 40))
+  assert_true(main_g1 != main_g2, "#{name}: consecutive main commits must have distinct SHA-keyed concurrency groups")
+
+  pr_g1 = eval_concurrency_group(group_expr, base_ctx.merge("github.ref" => "refs/pull/42/merge", "github.sha" => "a" * 40))
+  pr_g2 = eval_concurrency_group(group_expr, base_ctx.merge("github.ref" => "refs/pull/42/merge", "github.sha" => "b" * 40))
+  assert_true(pr_g1 == pr_g2, "#{name}: consecutive PR commits on same ref must share concurrency group so stale runs cancel")
+
+  sibling_a = eval_concurrency_group(group_expr, base_ctx.merge("inputs.concurrency-key" => "unit", "github.ref" => "refs/pull/42/merge", "github.sha" => "a" * 40))
+  sibling_b = eval_concurrency_group(group_expr, base_ctx.merge("inputs.concurrency-key" => "guards", "github.ref" => "refs/pull/42/merge", "github.sha" => "a" * 40))
+  assert_true(sibling_a != sibling_b, "#{name}: distinct concurrency-key inputs must keep sibling reusable calls isolated")
 
   jobs = data.fetch("jobs")
   assert_true(jobs.size == 1, "#{name}: expected a single job, got #{jobs.keys.inspect}")
   job_id, job = jobs.first
-  assert_true(
-    job["permissions"] == { "contents" => "read" },
-    "#{name}: job #{job_id} must declare job-level least-privilege permissions {contents: read}, got #{job["permissions"].inspect}"
-  )
   assert_true(
     job["runs-on"] == "${{ fromJSON(inputs.runs-on) }}",
     "#{name}: job #{job_id} must wire runs-on to fromJSON(inputs.runs-on), got #{job["runs-on"].inspect}"
@@ -149,22 +358,7 @@ all_workflow_files.each do |name|
     )
   end
 
-  steps.each do |s|
-    if s.key?("uses")
-      assert_true(
-        s["uses"].to_s.match?(PINNED_ACTION_RE),
-        "#{name}: step #{s["name"].inspect} must pin action to a 40-hex commit SHA, got #{s["uses"].inspect}"
-      )
-    end
-    if s.key?("run") && s["run"].to_s.include?("\n")
-      assert_true(
-        !s["run"].to_s.include?("${{"),
-        "#{name}: multi-line run step #{s["name"].inspect} must pass inputs via env rather than raw ${{ }} interpolation"
-      )
-    end
-  end
-
-  # Behavioral check that every workflow isolates per-job git state inside $RUNNER_TEMP without touching $HOME.
+  # Behavioral check that every workflow isolates per-job tmpdir, XDG cache, and git state inside $RUNNER_TEMP without touching $HOME.
   iso_step = steps.find { |s| s["run"].to_s.include?("GIT_CONFIG_GLOBAL=") }
   assert_true(
     iso_step && iso_step["working-directory"] == "${{ github.workspace }}",
@@ -185,9 +379,30 @@ all_workflow_files.each do |name|
     assert_true(Dir.children(fake_home).empty?, "#{name}: isolation step must not write anything into $HOME, got #{Dir.children(fake_home).inspect}")
 
     exported = File.read(github_env)
-    %w[GIT_CONFIG_GLOBAL= GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0].each do |needle|
+    %w[
+      TMPDIR=
+      TMP=
+      TEMP=
+      XDG_CACHE_HOME=
+      COPYFILE_DISABLE=1
+      GIT_CONFIG_GLOBAL=
+      GIT_CONFIG_NOSYSTEM=1
+      GIT_TERMINAL_PROMPT=0
+      GIT_AUTHOR_NAME=Awkronos\ CI
+      GIT_COMMITTER_EMAIL=ci@awkronos.com
+    ].each do |needle|
       assert_true(exported.include?(needle), "#{name}: isolation step must export #{needle.inspect}, got:\n#{exported}")
     end
+
+    exported_map = exported.lines.map { |l| l.chomp.split("=", 2) }.to_h
+    %w[TMPDIR TMP TEMP XDG_CACHE_HOME].each do |dir_var|
+      target = exported_map.fetch(dir_var)
+      assert_true(
+        target.start_with?("#{runner_temp}/") && Dir.exist?(target),
+        "#{name}: #{dir_var} must point to an existing directory inside RUNNER_TEMP, got #{target.inspect}"
+      )
+    end
+
     git_name, st2 = Open3.capture2e(
       { "HOME" => fake_home, "GIT_CONFIG_GLOBAL" => File.join(runner_temp, "gitconfig"), "GIT_CONFIG_NOSYSTEM" => "1" },
       "git", "config", "--global", "--get", "user.name"
@@ -196,7 +411,7 @@ all_workflow_files.each do |name|
   end
 end
 
-# 1. Shared Python & Lean-Guard hermetic Python/uv/pytest isolation contract.
+# 1. Shared Python & Lean-Guard hermetic Python/uv/pytest isolation + PYTHON_VERSION validation contract.
 %w[reusable-python-ci.yml reusable-lean-guard-ci.yml].each do |wf_name|
   wf = parsed.fetch(wf_name)
   inputs = workflow_inputs(wf)
@@ -219,6 +434,10 @@ end
 
   iso_step = steps.find { |s| s["name"].to_s.include?("hermetic git identity") }
   %w[
+    TMPDIR=
+    TMP=
+    TEMP=
+    COPYFILE_DISABLE=1
     PIP_CACHE_DIR=
     UV_CACHE_DIR=
     UV_TOOL_DIR=
@@ -245,12 +464,85 @@ end
 
   prov_step = steps.find { |s| s["name"].to_s.include?("Provision isolated Python environment") }
   assert_true(
+    prov_step.dig("env", "PYTHON_VERSION") == "${{ inputs.python-version }}",
+    "#{wf_name}: Python provisioning must pass python-version via env:"
+  )
+  assert_true(
     prov_step["run"].to_s.include?("VIRTUAL_ENV=$venv") && prov_step["run"].to_s.include?("UV_PROJECT_ENVIRONMENT=$venv"),
     "#{wf_name}: Python provisioning must export both VIRTUAL_ENV and UV_PROJECT_ENVIRONMENT to RUNNER_TEMP venv"
   )
+
+  # Behavioral check: malicious/flag-injected PYTHON_VERSION must be rejected before invoking uv.
+  Dir.mktmpdir("py-ver-val-#{wf_name}-") do |dir|
+    marker = File.join(dir, "uv-ran")
+    fake_bin = File.join(dir, "bin")
+    Dir.mkdir(fake_bin)
+    File.write(File.join(fake_bin, "uv"), "#!/usr/bin/env bash\ntouch #{marker}\nexit 0\n")
+    File.chmod(0o755, File.join(fake_bin, "uv"))
+    ["--help", "-V", "3.13; touch #{marker}", ""].each do |bad_ver|
+      _o, st = Open3.capture2e(
+        { "PYTHON_VERSION" => bad_ver, "RUNNER_TEMP" => dir, "PATH" => "#{fake_bin}:#{ENV.fetch("PATH", "")}" },
+        "bash", "--noprofile", "--norc", "-e",
+        stdin_data: prov_step.fetch("run"),
+        chdir: dir
+      )
+      assert_true(!st.success?, "#{wf_name}: invalid PYTHON_VERSION #{bad_ver.inspect} must fail closed")
+      assert_true(!File.exist?(marker), "#{wf_name}: uv must not execute when PYTHON_VERSION is invalid")
+    end
+  end
 end
 
-# 2. reusable-python-ci.yml contract + behavioral checks (uv.lock sync + cache key edge cases).
+# 2. Behavioral check of env:-indirected command execution steps across workflows.
+[
+  ["reusable-lean-guard-ci.yml", "lean-guards", "Run portable Lean structural & receipt guards", "GUARD_COMMAND", false],
+  ["reusable-node-pnpm-ci.yml", "node-pnpm-ci", "Verify", "VERIFY_COMMAND", false],
+  ["reusable-python-ci.yml", "python-ci", "Install dependencies", "INSTALL_COMMAND", false],
+  ["reusable-python-ci.yml", "python-ci", "Lint", "LINT_COMMAND", true],
+  ["reusable-python-ci.yml", "python-ci", "Test", "TEST_COMMAND", false],
+  ["reusable-swift-ci.yml", "swift-ci", "Build and test", "TEST_COMMAND", false]
+].each do |wf_name, job_id, step_name, env_key, allow_empty|
+  step = parsed.dig(wf_name, "jobs", job_id, "steps").find { |s| s["name"] == step_name }
+  assert_true(!step.nil?, "#{wf_name}: missing step #{step_name.inspect}")
+  assert_true(
+    step.dig("env", env_key).to_s.start_with?("${{ inputs."),
+    "#{wf_name} #{step_name}: must bind #{env_key} from inputs via env:"
+  )
+  script = step.fetch("run")
+  assert_true(!script.include?("${{"), "#{wf_name} #{step_name}: run script must not contain ${{ }}")
+
+  Dir.mktmpdir("cmd-step-") do |dir|
+    # Valid pipeline command with pipefail verification: false | true must fail!
+    _o_ok, st_ok = Open3.capture2e(
+      { env_key => "printf '%s' ok > result.txt" },
+      "bash", "--noprofile", "--norc", "-e",
+      stdin_data: script,
+      chdir: dir
+    )
+    assert_true(st_ok.success? && File.read(File.join(dir, "result.txt")) == "ok", "#{wf_name} #{step_name}: valid command must run")
+
+    _o_pf, st_pf = Open3.capture2e(
+      { env_key => "false | true" },
+      "bash", "--noprofile", "--norc", "-e",
+      stdin_data: script,
+      chdir: dir
+    )
+    assert_true(!st_pf.success?, "#{wf_name} #{step_name}: command execution must enforce pipefail")
+
+    _o_ws, st_ws = Open3.capture2e(
+      { env_key => "   " },
+      "bash", "--noprofile", "--norc", "-e",
+      stdin_data: script,
+      chdir: dir
+    )
+    if allow_empty
+      assert_true(st_ws.success?, "#{wf_name} #{step_name}: whitespace-only optional command should skip cleanly")
+    else
+      assert_true(!st_ws.success?, "#{wf_name} #{step_name}: whitespace-only required command must fail closed")
+    end
+  end
+end
+
+# 3. reusable-python-ci.yml contract + behavioral checks (uv.lock sync + cache key edge cases).
 python_wf = parsed.fetch("reusable-python-ci.yml")
 python_inputs = workflow_inputs(python_wf)
 python_steps = python_wf.dig("jobs", "python-ci", "steps")
@@ -287,7 +579,6 @@ install_default = python_inputs.dig("install-command", "default").to_s
   )
 end
 
-# Behavioral check of default install-command on an offline uv.lock workspace (must sync into UV_PROJECT_ENVIRONMENT without creating ./.venv).
 if system("command -v uv >/dev/null 2>&1")
   Dir.mktmpdir("py-uv-install-check-") do |dir|
     ws = File.join(dir, "ws")
@@ -317,7 +608,6 @@ if system("command -v uv >/dev/null 2>&1")
   end
 end
 
-# Behavioral check of reusable-python-ci.yml cache key computation script (including !negation, ./ prefix, and symlink/traversal rejection).
 cache_key_step = python_steps.find { |s| s["id"] == "python-cache-key" }
 assert_true(!cache_key_step.nil?, "reusable-python-ci.yml: missing python-cache-key step")
 cache_key_script = cache_key_step.fetch("run").sub(/\Apython\b/, "python3")
@@ -334,14 +624,12 @@ Dir.mktmpdir("py-cache-key-check-") do |outer|
     "GITHUB_OUTPUT" => gh_out
   }
 
-  # Empty repo: exits 0 with empty hash and files=0.
   File.write(gh_out, "")
   out, st = Open3.capture2e(env, "bash", "--noprofile", "--norc", "-e", stdin_data: cache_key_script, chdir: dir)
   assert_true(st.success?, "python-cache-key on empty repo must succeed: #{out}")
   parsed_empty = File.read(gh_out).lines.map { |l| l.strip.split("=", 2) }.to_h
   assert_true(parsed_empty["hash"] == "" && parsed_empty["files"] == "0", "empty repo must emit empty hash/files=0, got #{parsed_empty.inspect}")
 
-  # Symlinked manifest and path traversal patterns must be rejected.
   File.symlink(outside_secret, File.join(dir, "requirements-symlink.txt"))
   Dir.mkdir(File.join(outer, "outside-dir"))
   File.write(File.join(outer, "outside-dir/pyproject.toml"), "[project]\nname = 'outside'\n")
@@ -353,7 +641,6 @@ Dir.mktmpdir("py-cache-key-check-") do |outer|
   parsed_sym = File.read(gh_out).lines.map { |l| l.strip.split("=", 2) }.to_h
   assert_true(parsed_sym["hash"] == "" && parsed_sym["files"] == "0", "symlinks and ../ paths must never be hashed, got #{parsed_sym.inspect}")
 
-  # Repo with uv.lock + requirements-dev.txt + pyproject.toml + ignored .venv/.lake/target files.
   File.write(File.join(dir, "uv.lock"), "version = 1\n")
   File.write(File.join(dir, "requirements-dev.txt"), "pytest==8.3.0\n")
   File.write(File.join(dir, "pyproject.toml"), "[project]\nname = 'demo'\n")
@@ -371,7 +658,6 @@ Dir.mktmpdir("py-cache-key-check-") do |outer|
     "expected 3 hashed manifests with 64-hex sha256, got #{parsed_one.inspect}"
   )
 
-  # Editing uv.lock must change the hash.
   File.write(File.join(dir, "uv.lock"), "version = 1\nrevision = 2\n")
   File.write(gh_out, "")
   out, st = Open3.capture2e(env, "bash", "--noprofile", "--norc", "-e", stdin_data: cache_key_script, chdir: dir)
@@ -379,7 +665,6 @@ Dir.mktmpdir("py-cache-key-check-") do |outer|
   parsed_two = File.read(gh_out).lines.map { |l| l.strip.split("=", 2) }.to_h
   assert_true(parsed_two["hash"] != parsed_one["hash"], "changing uv.lock must change cache hash")
 
-  # Leading ./ and !negated exclude globs must be honored.
   File.write(gh_out, "")
   neg_env = env.merge("CACHE_DEPENDENCY_PATH" => "./**/requirements*.txt\n!**/requirements-dev.txt\n./pyproject.toml")
   out, st = Open3.capture2e(neg_env, "bash", "--noprofile", "--norc", "-e", stdin_data: cache_key_script, chdir: dir)
@@ -388,7 +673,7 @@ Dir.mktmpdir("py-cache-key-check-") do |outer|
   assert_true(parsed_neg["files"] == "1", "expected !**/requirements-dev.txt negation to leave 1 file (pyproject.toml), got #{parsed_neg.inspect}")
 end
 
-# 3. reusable-lean-guard-ci.yml contract: required guard-command + working-directory.
+# 4. reusable-lean-guard-ci.yml contract: required guard-command + working-directory.
 lean_guard_wf = parsed.fetch("reusable-lean-guard-ci.yml")
 lean_guard_inputs = workflow_inputs(lean_guard_wf)
 assert_true(lean_guard_inputs.dig("guard-command", "required") == true, "reusable-lean-guard-ci.yml: guard-command must be required")
@@ -397,13 +682,17 @@ assert_true(
   "reusable-lean-guard-ci.yml: must wire defaults.run.working-directory"
 )
 
-# 4. reusable-node-pnpm-ci.yml contract + behavioral checks for pnpm version resolution & shared-HOME race isolation.
+# 5. reusable-node-pnpm-ci.yml contract + behavioral checks for NODE_OPTIONS flag-injection, pnpm version resolution & shared-HOME race isolation.
 node_wf = parsed.fetch("reusable-node-pnpm-ci.yml")
 node_inputs = workflow_inputs(node_wf)
 node_steps = node_wf.dig("jobs", "node-pnpm-ci", "steps")
 assert_true(
   node_wf.dig("jobs", "node-pnpm-ci", "defaults", "run", "working-directory") == "${{ inputs.working-directory }}",
   "reusable-node-pnpm-ci.yml: must wire defaults.run.working-directory"
+)
+assert_true(
+  node_wf.dig("jobs", "node-pnpm-ci", "env").nil?,
+  "reusable-node-pnpm-ci.yml: must not set unvalidated job-level NODE_OPTIONS env before checkout/setup actions"
 )
 assert_true(node_inputs.dig("cache", "default") == "", "reusable-node-pnpm-ci.yml: cache default must be empty on self-hosted runners")
 assert_true(
@@ -431,15 +720,50 @@ assert_true(
 )
 node_iso = node_steps.find { |s| s["run"].to_s.include?("pnpm_config_store_dir") }
 assert_true(
-  node_iso && %w[PNPM_HOME npm_config_cache COREPACK_HOME pnpm_config_store_dir XDG_CACHE_HOME].all? { |v| node_iso["run"].include?(v) },
-  "reusable-node-pnpm-ci.yml: must isolate PNPM_HOME, npm_config_cache, COREPACK_HOME, pnpm_config_store_dir, and XDG_CACHE_HOME in RUNNER_TEMP"
+  node_iso &&
+    node_iso.dig("env", "MAX_OLD_SPACE_SIZE") == "${{ inputs.max-old-space-size }}" &&
+    %w[TMPDIR NODE_OPTIONS PNPM_HOME npm_config_cache COREPACK_HOME pnpm_config_store_dir XDG_CACHE_HOME].all? { |v| node_iso["run"].include?(v) },
+  "reusable-node-pnpm-ci.yml: must validate MAX_OLD_SPACE_SIZE and isolate TMPDIR, NODE_OPTIONS, PNPM_HOME, npm_config_cache, COREPACK_HOME, pnpm_config_store_dir, and XDG_CACHE_HOME in RUNNER_TEMP"
 )
+
+# Behavioral check: MAX_OLD_SPACE_SIZE flag injection must fail closed; numeric MB must export clean NODE_OPTIONS.
+Dir.mktmpdir("node-heap-val-") do |dir|
+  fake_home = File.join(dir, "home")
+  rt = File.join(dir, "rt")
+  gh_env = File.join(dir, "github.env")
+  Dir.mkdir(fake_home)
+  Dir.mkdir(rt)
+
+  File.write(gh_env, "")
+  out_ok, st_ok = Open3.capture2e(
+    { "HOME" => fake_home, "RUNNER_TEMP" => rt, "GITHUB_ENV" => gh_env, "MAX_OLD_SPACE_SIZE" => "8192" },
+    "bash", "--noprofile", "--norc", "-e",
+    stdin_data: node_iso.fetch("run"),
+    chdir: dir
+  )
+  assert_true(st_ok.success?, "valid MAX_OLD_SPACE_SIZE=8192 must succeed: #{out_ok}")
+  assert_true(File.read(gh_env).include?("NODE_OPTIONS=--max-old-space-size=8192\n"), "expected NODE_OPTIONS=--max-old-space-size=8192 in GITHUB_ENV")
+
+  ["", "0", "-512", "4096 --require=/tmp/pwn.js", "4096; touch pwn"].each do |bad_heap|
+    File.write(gh_env, "")
+    _o_bad, st_bad = Open3.capture2e(
+      { "HOME" => fake_home, "RUNNER_TEMP" => rt, "GITHUB_ENV" => gh_env, "MAX_OLD_SPACE_SIZE" => bad_heap },
+      "bash", "--noprofile", "--norc", "-e",
+      stdin_data: node_iso.fetch("run"),
+      chdir: dir
+    )
+    assert_true(!st_bad.success?, "invalid MAX_OLD_SPACE_SIZE #{bad_heap.inspect} must fail closed")
+    assert_true(File.read(gh_env).empty?, "invalid MAX_OLD_SPACE_SIZE must not write GITHUB_ENV")
+  end
+end
 
 resolve_pnpm_step = node_steps.find { |s| s["id"] == "resolve-pnpm" }
 assert_true(!resolve_pnpm_step.nil?, "reusable-node-pnpm-ci.yml: missing resolve-pnpm step")
 resolve_pnpm_script = resolve_pnpm_step.fetch("run")
-Dir.mktmpdir("resolve-pnpm-check-") do |dir|
-  gh_out = File.join(dir, "github.out")
+Dir.mktmpdir("resolve-pnpm-check-") do |outer|
+  dir = File.join(outer, "ws")
+  Dir.mkdir(dir)
+  gh_out = File.join(outer, "github.out")
 
   run_resolve = lambda do |ver_in, workdir|
     File.write(gh_out, "")
@@ -452,31 +776,36 @@ Dir.mktmpdir("resolve-pnpm-check-") do |dir|
     [st, out, File.read(gh_out).lines.map { |l| l.strip.split("=", 2) }.to_h["version"]]
   end
 
-  # No package.json -> falls back to default "10".
   st, out, ver = run_resolve.call("10", ".")
   assert_true(st.success? && ver == "10", "expected fallback version 10, got #{ver.inspect} (#{out})")
 
-  # package.json with Corepack packageManager+sha512 metadata -> resolves exact semver and strips +sha512.
   File.write(File.join(dir, "package.json"), JSON.generate({ "packageManager" => "pnpm@10.33.0+sha512.abcdef1234" }))
   st, out, ver = run_resolve.call("10", ".")
   assert_true(st.success? && ver == "10.33.0", "expected packageManager pnpm@10.33.0+sha512 to resolve 10.33.0, got #{ver.inspect} (#{out})")
 
-  # Explicit non-default pnpm-version input overrides packageManager.
   st, out, ver = run_resolve.call("9.15.4", ".")
   assert_true(st.success? && ver == "9.15.4", "explicit pnpm-version must override packageManager, got #{ver.inspect} (#{out})")
 
-  # Subdirectory working-directory package.json takes precedence over root package.json.
   Dir.mkdir(File.join(dir, "subpkg"))
   File.write(File.join(dir, "subpkg/package.json"), JSON.generate({ "packageManager" => "pnpm@9.12.2" }))
   st, out, ver = run_resolve.call("10", "subpkg")
   assert_true(st.success? && ver == "9.12.2", "subdirectory packageManager must win when working-directory is set, got #{ver.inspect} (#{out})")
 
-  # Invalid/injected pnpm-version input must fail closed.
+  # Invalid pnpm-version, path traversal working-directory, absolute path, and symlinked directory must fail closed.
   st, _out, _ver = run_resolve.call("10; echo pwned", ".")
   assert_true(!st.success?, "invalid pnpm-version input must fail closed")
+
+  Dir.mkdir(File.join(outer, "outside-pkg"))
+  File.write(File.join(outer, "outside-pkg/package.json"), JSON.generate({ "packageManager" => "pnpm@8.0.0" }))
+  File.symlink(File.join(outer, "outside-pkg"), File.join(dir, "sympkg"))
+
+  ["../outside-pkg", "/etc", "sympkg"].each do |bad_wd|
+    st_wd, _out_wd, _ver_wd = run_resolve.call("10", bad_wd)
+    assert_true(!st_wd.success?, "unsafe working-directory #{bad_wd.inspect} must fail closed")
+  end
 end
 
-# 5. reusable-swift-ci.yml contract: working-directory + non-empty manifest guard on cache.
+# 6. reusable-swift-ci.yml contract: working-directory + non-empty manifest guard on cache.
 swift_wf = parsed.fetch("reusable-swift-ci.yml")
 swift_inputs = workflow_inputs(swift_wf)
 swift_steps = swift_wf.dig("jobs", "swift-ci", "steps")
@@ -487,8 +816,8 @@ assert_true(
 assert_true(swift_inputs.dig("cache", "default") == true, "reusable-swift-ci.yml: cache default must be true")
 swift_iso = swift_steps.find { |s| s["run"].to_s.include?("SWIFTPM_MODULECACHE_OVERRIDE") }
 assert_true(
-  swift_iso && %w[SWIFTPM_MODULECACHE_OVERRIDE CLANG_MODULE_CACHE_PATH TMPDIR XDG_CACHE_HOME].all? { |v| swift_iso["run"].include?(v) },
-  "reusable-swift-ci.yml: must isolate SWIFTPM_MODULECACHE_OVERRIDE, CLANG_MODULE_CACHE_PATH, TMPDIR, and XDG_CACHE_HOME in RUNNER_TEMP"
+  swift_iso && %w[SWIFTPM_MODULECACHE_OVERRIDE CLANG_MODULE_CACHE_PATH TMPDIR TMP TEMP XDG_CACHE_HOME COPYFILE_DISABLE=1].all? { |v| swift_iso["run"].include?(v) },
+  "reusable-swift-ci.yml: must isolate SWIFTPM_MODULECACHE_OVERRIDE, CLANG_MODULE_CACHE_PATH, TMPDIR/TMP/TEMP, and XDG_CACHE_HOME in RUNNER_TEMP"
 )
 swift_cache = swift_steps.find { |s| s["uses"].to_s.start_with?("actions/cache@") }
 assert_true(
@@ -505,7 +834,7 @@ assert_true(
   "reusable-swift-ci.yml: cache key must include runner.arch"
 )
 
-# 6. reusable-release-boundary.yml behavioral contract: execute the embedded scanner directly across edge cases.
+# 7. reusable-release-boundary.yml behavioral contract: execute the embedded scanner directly across edge cases.
 rb_wf = parsed.fetch("reusable-release-boundary.yml")
 rb_inputs = workflow_inputs(rb_wf)
 rb_step = rb_wf.dig("jobs", "release-boundary", "steps").find { |s| s["name"] == "Public-surface voice & internal-name hygiene check" }
@@ -529,7 +858,6 @@ Dir.mktmpdir("release-boundary-check-") do |outer|
   Dir.mkdir(File.join(dir, "docs"))
   File.write(File.join(dir, "docs/guide.md"), "Verified algorithms.\n")
 
-  # Hidden/vendor/build dirs with banned tokens must be ignored when scanning "."
   %w[.git node_modules .venv __pycache__ .lake target].each do |skip_dir|
     Dir.mkdir(File.join(dir, skip_dir))
     File.write(File.join(dir, skip_dir, "note.md"), "GodelLoop KagamiTop\n")
@@ -541,8 +869,17 @@ Dir.mktmpdir("release-boundary-check-") do |outer|
   out, st = Open3.capture2e(base_env.merge("SCAN_PATHS" => "."), "bash", "--noprofile", "--norc", "-e", stdin_data: rb_script, chdir: dir)
   assert_true(st.success?, "scanning '.' must skip .git, node_modules, .venv, __pycache__, .lake, and target: #{out}")
 
+  out, st = Open3.capture2e(base_env.merge("SCAN_PATHS" => "./README.md ./docs"), "bash", "--noprofile", "--norc", "-e", stdin_data: rb_script, chdir: dir)
+  assert_true(st.success? && out.include?("passed across 2 file(s)"), "leading ./ scan paths must pass: #{out}")
+
   out, st = Open3.capture2e(base_env.merge("SCAN_PATHS" => "does-not-exist"), "bash", "--noprofile", "--norc", "-e", stdin_data: rb_script, chdir: dir)
   assert_true(!st.success? && out.include?("no scannable files matched"), "missing/empty scan targets must fail instead of vacuous pass: #{out}")
+
+  # Path traversal and absolute paths in SCAN_PATHS must fail closed immediately.
+  ["../host-secret.md", "/etc/hosts"].each do |bad_scan_path|
+    out_tr, st_tr = Open3.capture2e(base_env.merge("SCAN_PATHS" => bad_scan_path), "bash", "--noprofile", "--norc", "-e", stdin_data: rb_script, chdir: dir)
+    assert_true(!st_tr.success? && out_tr.include?("invalid scan path"), "outside-workspace SCAN_PATHS #{bad_scan_path.inspect} must fail closed: #{out_tr}")
+  end
 
   out, st = Open3.capture2e(base_env.merge("BANNED_NAMES" => ""), "bash", "--noprofile", "--norc", "-e", stdin_data: rb_script, chdir: dir)
   assert_true(!st.success? && out.include?("BANNED_NAMES must not be empty"), "empty BANNED_NAMES must fail: #{out}")
@@ -550,25 +887,23 @@ Dir.mktmpdir("release-boundary-check-") do |outer|
   out, st = Open3.capture2e(base_env.merge("SCAN_EXTENSIONS" => "   "), "bash", "--noprofile", "--norc", "-e", stdin_data: rb_script, chdir: dir)
   assert_true(!st.success? && out.include?("SCAN_EXTENSIONS must not be empty"), "empty SCAN_EXTENSIONS must fail: #{out}")
 
-  # Symlinks to files or directories outside workspace must never be followed.
+  # Symlinks to files, directories, or intermediate ancestors outside workspace must never be followed.
   File.symlink(outside_secret, File.join(dir, "docs/escape.md"))
   Dir.mkdir(File.join(outer, "outside-docs"))
   File.write(File.join(outer, "outside-docs/leak.md"), "GodelLoop\n")
   File.symlink(File.join(outer, "outside-docs"), File.join(dir, "docs/symdir"))
   out, st = Open3.capture2e(base_env, "bash", "--noprofile", "--norc", "-e", stdin_data: rb_script, chdir: dir)
   assert_true(st.success? && out.include?("passed across 2 file(s)"), "symlinks must not be traversed or counted: #{out}")
-  out, st = Open3.capture2e(base_env.merge("SCAN_PATHS" => "docs/escape.md docs/symdir"), "bash", "--noprofile", "--norc", "-e", stdin_data: rb_script, chdir: dir)
-  assert_true(!st.success? && out.include?("no scannable files matched"), "symlink-only SCAN_PATHS must fail closed: #{out}")
+  out, st = Open3.capture2e(base_env.merge("SCAN_PATHS" => "docs/escape.md docs/symdir docs/symdir/leak.md"), "bash", "--noprofile", "--norc", "-e", stdin_data: rb_script, chdir: dir)
+  assert_true(!st.success? && out.include?("no scannable files matched"), "symlink and symlink-ancestor SCAN_PATHS must fail closed: #{out}")
   File.delete(File.join(dir, "docs/escape.md"))
   File.delete(File.join(dir, "docs/symdir"))
 
-  # Default token detection with exact file:line reporting.
   File.write(File.join(dir, "docs/leak.md"), "Line 1\nDo not leak GodelLoop here.\n")
   out, st = Open3.capture2e(base_env, "bash", "--noprofile", "--norc", "-e", stdin_data: rb_script, chdir: dir)
   assert_true(!st.success? && out.include?("docs/leak.md:2: internal name 'GodelLoop'"), "leaked default token must fail with file:line: #{out}")
   File.delete(File.join(dir, "docs/leak.md"))
 
-  # Punctuation-bounded tokens (.internal, @handle, --flag) must match without false-positiving inside longer words.
   File.write(File.join(dir, "docs/punct.md"), "Path ~/.internal/config is forbidden.\n")
   out, st = Open3.capture2e(base_env.merge("BANNED_NAMES" => ".internal @priv-org"), "bash", "--noprofile", "--norc", "-e", stdin_data: rb_script, chdir: dir)
   assert_true(!st.success? && out.include?("internal name '.internal'"), "leading-dot token .internal must be caught: #{out}")
@@ -578,7 +913,6 @@ Dir.mktmpdir("release-boundary-check-") do |outer|
   assert_true(st.success?, "substring inside identifier my_internal_helper must not false-positive: #{out}")
   File.delete(File.join(dir, "docs/punct.md"))
 
-  # Case-insensitive and dotless extension specifications (e.g. "md TXT" matching NOTES.MD).
   File.write(File.join(dir, "docs/NOTES.MD"), "Contains SecretCodename on line 1.\n")
   out, st = Open3.capture2e(
     base_env.merge("BANNED_NAMES" => "SecretCodename", "SCAN_EXTENSIONS" => "md TXT"),
@@ -589,13 +923,13 @@ Dir.mktmpdir("release-boundary-check-") do |outer|
   assert_true(!st.success? && out.include?("docs/NOTES.MD:1: internal name 'SecretCodename'"), "uppercase .MD with dotless SCAN_EXTENSIONS must be scanned: #{out}")
 end
 
-# 7. Run the release-boundary scanner against this repository's own public docs and workflows.
+# 8. Run the release-boundary scanner against this repository's own public docs and composite actions.
 out, st = Open3.capture2e(
-  base_env.merge("SCAN_PATHS" => "profile/README.md docs"),
+  base_env.merge("SCAN_PATHS" => "profile/README.md docs .github/actions", "SCAN_EXTENSIONS" => ".md .txt .html .tsx .ts .yml .yaml"),
   "bash", "--noprofile", "--norc", "-e",
   stdin_data: rb_script,
   chdir: ROOT
 )
-assert_true(st.success?, "awkronos/.github public docs failed release-boundary check: #{out}")
+assert_true(st.success?, "awkronos/.github public docs/actions failed release-boundary check: #{out}")
 
-puts "All #{all_workflow_files.size} reusable workflow contracts, SHA pins, least-privilege permissions, RUNNER_TEMP isolations, and behavioral checks passed."
+puts "All #{all_workflow_files.size} reusable workflow contracts, SHA-keyed main concurrency, env-indirection injection guards, SHA pins, RUNNER_TEMP isolations, and behavioral checks passed."

@@ -38,6 +38,10 @@ on:
         description: Git checkout depth (pass 0 when tests inspect full git history)
         type: number
         default: 1
+      concurrency-key:
+        description: Optional disambiguator when calling this reusable workflow multiple times in one caller workflow
+        type: string
+        default: "default"
       runs-on:
         description: JSON-encoded runner label array
         type: string
@@ -46,6 +50,10 @@ on:
         description: Job timeout in minutes
         type: number
         default: 15
+
+concurrency:
+  group: reusable-python-ci-${{ github.repository }}-${{ github.workflow }}-${{ inputs.working-directory }}-${{ inputs.python-version }}-${{ inputs.concurrency-key }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -76,6 +84,7 @@ jobs:
           set -euo pipefail
           gitconfig="${RUNNER_TEMP}/gitconfig"
           mkdir -p \
+            "${RUNNER_TEMP}/tmp" \
             "${RUNNER_TEMP}/pip-cache" \
             "${RUNNER_TEMP}/uv-cache" \
             "${RUNNER_TEMP}/uv-tools" \
@@ -88,6 +97,10 @@ jobs:
           git config --file "$gitconfig" user.name "Awkronos CI"
           git config --file "$gitconfig" user.email "ci@awkronos.com"
           {
+            echo "TMPDIR=${RUNNER_TEMP}/tmp"
+            echo "TMP=${RUNNER_TEMP}/tmp"
+            echo "TEMP=${RUNNER_TEMP}/tmp"
+            echo "COPYFILE_DISABLE=1"
             echo "PIP_CACHE_DIR=${RUNNER_TEMP}/pip-cache"
             echo "UV_CACHE_DIR=${RUNNER_TEMP}/uv-cache"
             echo "UV_TOOL_DIR=${RUNNER_TEMP}/uv-tools"
@@ -120,8 +133,12 @@ jobs:
           PYTHON_VERSION: ${{ inputs.python-version }}
         run: |
           set -euo pipefail
-          if ! uv python find "$PYTHON_VERSION" >/dev/null 2>&1; then
-            uv python install "$PYTHON_VERSION"
+          if [[ ! "${PYTHON_VERSION}" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
+            echo "::error::Invalid python-version input: ${PYTHON_VERSION}" >&2
+            exit 1
+          fi
+          if ! uv python find -- "$PYTHON_VERSION" >/dev/null 2>&1; then
+            uv python install -- "$PYTHON_VERSION"
           fi
           venv="${RUNNER_TEMP}/python-ci-venv"
           rm -rf "$venv"
@@ -198,11 +215,34 @@ jobs:
             python-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.python-version }}-
 
       - name: Install dependencies
-        run: ${{ inputs.install-command }}
+        env:
+          INSTALL_COMMAND: ${{ inputs.install-command }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${INSTALL_COMMAND//[[:space:]]/}" ]]; then
+            echo "::error::install-command must not be empty" >&2
+            exit 1
+          fi
+          bash --noprofile --norc -eo pipefail -c "$INSTALL_COMMAND"
 
       - name: Lint
         if: ${{ inputs.lint-command != '' }}
-        run: ${{ inputs.lint-command }}
+        env:
+          LINT_COMMAND: ${{ inputs.lint-command }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${LINT_COMMAND//[[:space:]]/}" ]]; then
+            exit 0
+          fi
+          bash --noprofile --norc -eo pipefail -c "$LINT_COMMAND"
 
       - name: Test
-        run: ${{ inputs.test-command }}
+        env:
+          TEST_COMMAND: ${{ inputs.test-command }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${TEST_COMMAND//[[:space:]]/}" ]]; then
+            echo "::error::test-command must not be empty" >&2
+            exit 1
+          fi
+          bash --noprofile --norc -eo pipefail -c "$TEST_COMMAND"

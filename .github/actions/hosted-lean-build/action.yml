@@ -1,9 +1,44 @@
 name: Hosted Lean build
-description: Set up the workspace Lean toolchain and capture a default Lake build for the caller's proof audit.
+description: Set up the workspace Lean toolchain and capture a Lake build for the caller's proof audit under isolated RUNNER_TEMP directories and Lean build lock hygiene.
+
+inputs:
+  lock-timeout-seconds:
+    description: Maximum seconds to wait on lean-build-lock.sh when present on self-hosted runners (0 disables lock wrapper)
+    required: false
+    default: "1800"
+  targets:
+    description: Optional whitespace-separated Lake build targets (empty builds defaultTargets)
+    required: false
+    default: ""
 
 runs:
   using: composite
   steps:
+    - name: Isolate temporary, cache, and git directories in RUNNER_TEMP
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        set -euo pipefail
+        base="${RUNNER_TEMP:?RUNNER_TEMP must be set}/hosted-lean-build"
+        mkdir -p "${base}/tmp" "${base}/xdg-cache"
+        gitconfig="${base}/gitconfig"
+        git config --file "$gitconfig" user.name "Awkronos CI"
+        git config --file "$gitconfig" user.email "ci@awkronos.com"
+        {
+          echo "TMPDIR=${base}/tmp"
+          echo "TMP=${base}/tmp"
+          echo "TEMP=${base}/tmp"
+          echo "XDG_CACHE_HOME=${base}/xdg-cache"
+          echo "COPYFILE_DISABLE=1"
+          echo "GIT_CONFIG_GLOBAL=${gitconfig}"
+          echo "GIT_CONFIG_NOSYSTEM=1"
+          echo "GIT_TERMINAL_PROMPT=0"
+          echo "GIT_AUTHOR_NAME=Awkronos CI"
+          echo "GIT_AUTHOR_EMAIL=ci@awkronos.com"
+          echo "GIT_COMMITTER_NAME=Awkronos CI"
+          echo "GIT_COMMITTER_EMAIL=ci@awkronos.com"
+        } >> "$GITHUB_ENV"
+
     - name: Set up Lean toolchain and Mathlib cache
       uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1.7.1
       with:
@@ -12,9 +47,111 @@ runs:
         test: "false"
         lint: "false"
 
-    - name: Build default targets
+    - name: Build targets under Lean lock hygiene
       shell: bash
       working-directory: ${{ github.workspace }}
+      env:
+        LOCK_TIMEOUT_SECONDS: ${{ inputs.lock-timeout-seconds }}
+        LAKE_TARGETS: ${{ inputs.targets }}
       run: |
+        set -eu
         set -o pipefail
-        lake build 2>&1 | tee lake-build.log
+
+        unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX GIT_COMMON_DIR \
+          GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE \
+          LAKE_ARTIFACT_CACHE LAKE_RESTORE_ARTIFACTS
+
+        cleanup_iso=0
+        if [[ -n "${RUNNER_TEMP:-}" ]]; then
+          iso_root="${RUNNER_TEMP}/hosted-lean-build"
+          mkdir -p "${iso_root}/tmp" "${iso_root}/xdg-cache"
+        else
+          iso_root="$(mktemp -d "${TMPDIR:-/tmp}/hosted-lean-build.XXXXXX")"
+          cleanup_iso=1
+          mkdir -p "${iso_root}/tmp" "${iso_root}/xdg-cache"
+        fi
+        cleanup_hosted_lean_build() {
+          if [[ "$cleanup_iso" == "1" && -n "${iso_root:-}" ]]; then
+            rm -rf "$iso_root" || true
+          fi
+        }
+        trap cleanup_hosted_lean_build EXIT
+
+        export TMPDIR="${iso_root}/tmp"
+        export TMP="${iso_root}/tmp"
+        export TEMP="${iso_root}/tmp"
+        export XDG_CACHE_HOME="${iso_root}/xdg-cache"
+        export COPYFILE_DISABLE=1
+
+        timeout_s="${LOCK_TIMEOUT_SECONDS-1800}"
+        if [[ ! "$timeout_s" =~ ^[0-9]+$ ]]; then
+          echo "::error::Invalid lock-timeout-seconds: ${timeout_s}" >&2
+          exit 2
+        fi
+
+        target_args=()
+        if [[ -n "${LAKE_TARGETS:-}" ]]; then
+          read -r -a raw_targets <<< "${LAKE_TARGETS}"
+          for tgt in "${raw_targets[@]}"; do
+            if [[ ! "$tgt" =~ ^[A-Za-z0-9_.+:/][A-Za-z0-9_.+:/-]*$ || "$tgt" == *".."* ]]; then
+              echo "::error::Invalid Lake target token: ${tgt}" >&2
+              exit 2
+            fi
+            target_args+=("$tgt")
+          done
+        fi
+
+        lock_sh=""
+        if [[ "$timeout_s" != "0" ]]; then
+          if [[ -n "${LEAN_BUILD_LOCK_SH+x}" && -n "${LEAN_BUILD_LOCK_SH}" ]]; then
+            case "${LEAN_BUILD_LOCK_SH}" in
+              off|none|0)
+                lock_sh=""
+                ;;
+              *)
+                if [[ ! -f "${LEAN_BUILD_LOCK_SH}" || -L "${LEAN_BUILD_LOCK_SH}" || ! -x "${LEAN_BUILD_LOCK_SH}" ]]; then
+                  echo "::error::Configured LEAN_BUILD_LOCK_SH is missing, symlinked, or not executable: ${LEAN_BUILD_LOCK_SH}" >&2
+                  exit 2
+                fi
+                lock_sh="${LEAN_BUILD_LOCK_SH}"
+                ;;
+            esac
+          elif [[ -n "${HOME:-}" && -f "${HOME}/.claude/hooks/lean-build-lock.sh" && ! -L "${HOME}/.claude/hooks/lean-build-lock.sh" && -x "${HOME}/.claude/hooks/lean-build-lock.sh" ]]; then
+            lock_sh="${HOME}/.claude/hooks/lean-build-lock.sh"
+          fi
+        fi
+
+        cmd=()
+        if [[ -n "$lock_sh" ]]; then
+          cmd+=("$lock_sh" "$timeout_s")
+        fi
+        cmd+=(lake build)
+        if [[ "${#target_args[@]}" -gt 0 ]]; then
+          cmd+=("${target_args[@]}")
+        fi
+
+        if (
+          for fd in {3..63}; do
+            eval "exec ${fd}>&-" 2>/dev/null || true
+          done
+          exec "${cmd[@]}"
+        ) 2>&1 | tee lake-build.log; then
+          rc=0
+        else
+          rc=$?
+        fi
+
+        if [[ "$rc" -ne 0 ]]; then
+          case "$rc" in
+            75)
+              echo "::error::Lean build lock timed out after ${timeout_s}s (EX_TEMPFAIL=75)" >&2
+              ;;
+            76)
+              echo "::error::Lean build refused by runner capacity gate (CAP_REFUSED=76)" >&2
+              ;;
+            77)
+              echo "::error::Lean build runner lock transport unreachable (rc=77)" >&2
+              ;;
+          esac
+          exit "$rc"
+        fi
