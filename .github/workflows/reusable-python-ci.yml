@@ -12,7 +12,7 @@ on:
         type: string
         default: "."
       cache:
-        description: Package cache mode for actions/setup-python (empty to disable)
+        description: Package cache mode for isolated pip/uv caches (empty to disable)
         type: string
         default: "pip"
       cache-dependency-path:
@@ -33,6 +33,10 @@ on:
         description: Test command
         type: string
         default: "pytest -q"
+      runs-on:
+        description: JSON-encoded runner label array
+        type: string
+        default: '["self-hosted", "macOS", "ARM64", "light", "ci-pool"]'
       timeout-minutes:
         description: Job timeout in minutes
         type: number
@@ -43,8 +47,11 @@ permissions:
 
 jobs:
   python-ci:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PIP_NO_INPUT: "1"
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -52,17 +59,94 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Configure hermetic test git identity
+      - name: Configure hermetic git identity and isolated caches
+        working-directory: ${{ github.workspace }}
         run: |
-          git config --global user.name "Awkronos CI"
-          git config --global user.email "ci@awkronos.com"
+          set -euo pipefail
+          gitconfig="${RUNNER_TEMP}/gitconfig"
+          git config --file "$gitconfig" user.name "Awkronos CI"
+          git config --file "$gitconfig" user.email "ci@awkronos.com"
+          {
+            echo "PIP_CACHE_DIR=${RUNNER_TEMP}/pip-cache"
+            echo "UV_CACHE_DIR=${RUNNER_TEMP}/uv-cache"
+            echo "GIT_CONFIG_GLOBAL=${gitconfig}"
+            echo "GIT_AUTHOR_NAME=Awkronos CI"
+            echo "GIT_AUTHOR_EMAIL=ci@awkronos.com"
+            echo "GIT_COMMITTER_NAME=Awkronos CI"
+            echo "GIT_COMMITTER_EMAIL=ci@awkronos.com"
+          } >> "$GITHUB_ENV"
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - name: Install uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          python-version: ${{ inputs.python-version }}
-          cache: ${{ inputs.cache }}
-          cache-dependency-path: ${{ inputs.cache-dependency-path }}
+          enable-cache: false
+
+      - name: Provision isolated Python environment
+        working-directory: ${{ github.workspace }}
+        env:
+          PYTHON_VERSION: ${{ inputs.python-version }}
+        run: |
+          set -euo pipefail
+          if ! uv python find "$PYTHON_VERSION" >/dev/null 2>&1; then
+            uv python install "$PYTHON_VERSION"
+          fi
+          venv="${RUNNER_TEMP}/python-ci-venv"
+          rm -rf "$venv"
+          uv venv "$venv" --python "$PYTHON_VERSION" --seed
+          echo "$venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$venv" >> "$GITHUB_ENV"
+          "$venv/bin/python" -V
+          "$venv/bin/python" -m pip --version
+
+      - name: Compute Python package cache key
+        id: python-cache-key
+        if: ${{ inputs.cache != '' }}
+        working-directory: ${{ github.workspace }}
+        env:
+          CACHE_DEPENDENCY_PATH: ${{ inputs.cache-dependency-path }}
+        run: |
+          python - <<'PY'
+          import hashlib, os
+          from pathlib import Path
+
+          SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__"}
+          patterns = [line.strip() for line in os.environ.get("CACHE_DEPENDENCY_PATH", "").splitlines() if line.strip()]
+          root = Path(".")
+          matched = set()
+          for pat in patterns:
+              for path in root.glob(pat):
+                  if not path.is_file():
+                      continue
+                  rel = path.relative_to(root)
+                  if any(part in SKIP_DIRS for part in rel.parts):
+                      continue
+                  matched.add(rel)
+
+          out_path = Path(os.environ["GITHUB_OUTPUT"])
+          if not matched:
+              with out_path.open("a", encoding="utf-8") as fh:
+                  fh.write("hash=\nfiles=0\n")
+          else:
+              digest = hashlib.sha256()
+              for rel in sorted(matched):
+                  digest.update(rel.as_posix().encode("utf-8"))
+                  digest.update(b"\0")
+                  digest.update(rel.read_bytes())
+                  digest.update(b"\0")
+              with out_path.open("a", encoding="utf-8") as fh:
+                  fh.write(f"hash={digest.hexdigest()}\nfiles={len(matched)}\n")
+          PY
+
+      - name: Cache Python packages
+        if: ${{ inputs.cache != '' && steps.python-cache-key.outputs.hash != '' }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/pip-cache
+            ${{ runner.temp }}/uv-cache
+          key: python-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.python-version }}-${{ steps.python-cache-key.outputs.hash }}
+          restore-keys: |
+            python-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.python-version }}-
 
       - name: Install dependencies
         run: ${{ inputs.install-command }}

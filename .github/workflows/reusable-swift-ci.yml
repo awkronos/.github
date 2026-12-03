@@ -11,6 +11,14 @@ on:
         description: Swift build/test command
         type: string
         default: "swift test"
+      cache:
+        description: Enable actions/cache for SwiftPM build artifacts
+        type: boolean
+        default: true
+      runs-on:
+        description: JSON-encoded runner label array (pass '["self-hosted", "macOS", "ARM64", "xcode"]' when full Xcode is required)
+        type: string
+        default: '["self-hosted", "macOS", "ARM64", "light", "ci-pool"]'
       timeout-minutes:
         description: Job timeout in minutes
         type: number
@@ -21,7 +29,7 @@ permissions:
 
 jobs:
   swift-ci:
-    runs-on: macos-15
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     defaults:
       run:
@@ -30,14 +38,30 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Prepare isolated Swift caches and verify toolchain
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          swift_mod="${RUNNER_TEMP}/swift-module-cache"
+          clang_mod="${RUNNER_TEMP}/clang-module-cache"
+          swift_tmp="${RUNNER_TEMP}/swift-tmp"
+          mkdir -p "$swift_mod" "$clang_mod" "$swift_tmp"
+          {
+            echo "SWIFTPM_MODULECACHE_OVERRIDE=${swift_mod}"
+            echo "CLANG_MODULE_CACHE_PATH=${clang_mod}"
+            echo "TMPDIR=${swift_tmp}"
+          } >> "$GITHUB_ENV"
+          swift --version
+
       - name: Cache SwiftPM build artifacts
+        if: ${{ inputs.cache }}
         uses: actions/cache@v4
         with:
           path: |
             ${{ inputs.working-directory }}/.build
-          key: swift-${{ runner.os }}-${{ hashFiles('**/Package.resolved', '**/Package.swift') }}
+          key: swift-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Package.resolved', '**/Package.swift') }}
           restore-keys: |
-            swift-${{ runner.os }}-
+            swift-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build and test
         run: ${{ inputs.test-command }}

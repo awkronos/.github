@@ -19,6 +19,10 @@ on:
         description: Set true only for private internal tooling repositories
         type: boolean
         default: false
+      runs-on:
+        description: JSON-encoded runner label array
+        type: string
+        default: '["self-hosted", "macOS", "ARM64", "light", "ci-pool"]'
       timeout-minutes:
         description: Job timeout in minutes
         type: number
@@ -29,7 +33,7 @@ permissions:
 
 jobs:
   release-boundary:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - name: Checkout

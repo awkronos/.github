@@ -23,6 +23,14 @@ on:
         description: Typecheck / lint / test command
         type: string
         default: "pnpm typecheck && pnpm test"
+      cache:
+        description: Package cache mode for actions/setup-node (empty by default on self-hosted runners; pass "pnpm" to enable)
+        type: string
+        default: ""
+      runs-on:
+        description: JSON-encoded runner label array
+        type: string
+        default: '["self-hosted", "macOS", "ARM64", "light", "ci-pool"]'
       timeout-minutes:
         description: Job timeout in minutes
         type: number
@@ -33,7 +41,7 @@ permissions:
 
 jobs:
   node-pnpm-ci:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     env:
       NODE_OPTIONS: "--max-old-space-size=${{ inputs.max-old-space-size }}"
@@ -44,16 +52,28 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Isolate per-job Node and pnpm caches
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          {
+            echo "PNPM_HOME=${RUNNER_TEMP}/pnpm-home"
+            echo "npm_config_cache=${RUNNER_TEMP}/npm-cache"
+            echo "COREPACK_HOME=${RUNNER_TEMP}/corepack"
+            echo "pnpm_config_store_dir=${RUNNER_TEMP}/pnpm-store"
+          } >> "$GITHUB_ENV"
+
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
           version: ${{ inputs.pnpm-version }}
+          run_install: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: ${{ inputs.node-version }}
-          cache: pnpm
+          cache: ${{ inputs.cache }}
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
