@@ -993,7 +993,42 @@ end
 # check-latest, server-username and the other shape inputs the
 # credential note below already exempts) keeps its legitimate
 # expressions.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors].freeze
+# The build-push/AWS/setup-dotnet spellings are the same
+# file-write, credential-delivery and cache-destination holes
+# one input name over from already-gated neighbours. First,
+# docker/build-push-action's `iidfile:` ("Path to the file to
+# write image ID to") and `metadata-file:` ("Path to the file
+# to write build metadata to") are file-write destinations one
+# input name over from the already-gated `output-file:` and
+# `results_file:` pair -- a caller-selected value directs the
+# builder's write over a sibling job's file on the shared
+# self-hosted pool. Second, aws-actions/configure-aws-
+# credentials' `output-env-credentials:` decides whether the
+# minted session credentials are exported to the environment
+# of every step that follows, the credential-delivery toggle
+# one input name over from the already-gated
+# `output-credentials:` on the same action. Third,
+# actions/setup-dotnet's `cache-package-directories:` selects
+# the directories whose NuGet packages the action
+# restores/saves, the cache-destination analogue one input
+# name over from the already-gated `cache-directory:` on the
+# same action (a restored cache is extracted before any
+# validating run: script can screen it). All four passed this
+# audit with zero errors while the runner wrote builder
+# output, exported minted credentials, or restored a cache
+# through caller-chosen names on the shared pool. All four
+# now hold to the same sanctioned set (static selections stay
+# legitimate; a template author pinning `iidfile:
+# ./image-id.txt` or `output-env-credentials: true` is a
+# deliberate gate, while a caller expression choosing it is
+# unscreened destination / credential-delivery selection);
+# keys stay matched case-insensitively, the hyphen/underscore
+# twins (metadata_file, output_env_credentials,
+# cache_package_directories) derive mechanically (`iidfile:`
+# is spaceless, so it has no separator twin), and the shared
+# function already covers job-level reusable-call with: and
+# composite steps.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -1001,7 +1036,7 @@ ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-
 # cache_local_path/cache-local-path, sarif_file/sarif-file and
 # body_path/body-path pairs prove it), so every hyphen/underscore
 # variant of a listed destination key is held to the same sanctioned
-# set mechanically instead of lagging one twin per change (105
+# set mechanically instead of lagging one twin per change (108
 # remaining twins, e.g. registry_url, working_directory,
 # output_file, config_file, source_root, checkout-path). Matches
 # stay exact after downcasing, never substring or prefix matches,
@@ -3049,7 +3084,10 @@ assert_true(
   ["static-codeql-analyze-selection", "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "category" => "code-scanning", "upload" => "always" }],
   ["static-upload-sarif-checkout-path", "github/upload-sarif@0057852bfaa89a56745cba8c7296529d2fc39830", { "checkout_path" => "${{ github.workspace }}" }],
   ["static-setup-java-jdk-file-java-version-file", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", { "jdk-file" => "./jdk.tar.gz", "java-version-file" => ".java-version" }],
-  ["static-setup-java-mvn-destinations", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", { "mvn-repositories" => "central:https://repo.maven.apache.org/maven2:false", "mvn-plugin-repositories" => "plugins:https://repo.maven.apache.org/maven2:false", "mvn-mirrors" => "mirror:https://repo.maven.apache.org/maven2:central" }]
+  ["static-setup-java-mvn-destinations", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", { "mvn-repositories" => "central:https://repo.maven.apache.org/maven2:false", "mvn-plugin-repositories" => "plugins:https://repo.maven.apache.org/maven2:false", "mvn-mirrors" => "mirror:https://repo.maven.apache.org/maven2:central" }],
+  ["static-build-push-iidfile-metadata-file", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "iidfile" => "./image-id.txt", "metadata-file" => "./build-metadata.json" }],
+  ["static-aws-output-env-credentials", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", { "output-env-credentials" => "true" }],
+  ["static-setup-dotnet-cache-package-directories", "actions/setup-dotnet@0057852bfaa89a56745cba8c7296529d2fc39830", { "cache-package-directories" => "~/.nuget/packages" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -8924,6 +8962,70 @@ SETUP_JAVA_CREDENTIAL_FIXTURES.each do |case_name, uses, key, twin, static_value
   assert_true(
     errs.any? { |e| e.include?("must not specify credential-material with: #{key}:") },
     "validator self-test composite-#{case_name} must catch credential-material with: #{key}, got #{errs.inspect}"
+  )
+end
+
+# Self-test the build-push/AWS/setup-dotnet destination spellings:
+# docker/build-push-action's `iidfile:` ("Path to the file to write
+# image ID to") and `metadata-file:` ("Path to the file to write
+# build metadata to") are file-write destinations one input name
+# over from the already-gated `output-file:`/`results_file:` pair --
+# a caller-selected value directs the builder's write outside the
+# job workspace on the shared self-hosted pool. configure-aws-
+# credentials' `output-env-credentials:` decides whether the
+# minted session credentials are exported to the environment of
+# the steps that follow, the credential-delivery toggle one input
+# name over from the already-gated `output-credentials:` on the
+# same action. And actions/setup-dotnet's
+# `cache-package-directories:` selects the directories whose NuGet
+# packages the action restores/saves, the cache-destination
+# analogue one input name over from the already-gated
+# `cache-directory:` on the same action -- a restored cache is
+# extracted before any validating run: script can screen it.
+# Prove each spelling is flagged at step, job and composite level,
+# in both separator spellings, and that a static selection stays
+# legitimate.
+BUILD_PUSH_AWS_DOTNET_DESTINATION_FIXTURES = [
+  ["build-push-iidfile", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "iidfile", nil, "./image-id.txt"],
+  ["build-push-metadata-file", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "metadata-file", "metadata_file", "./build-metadata.json"],
+  ["aws-output-env-credentials", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "output-env-credentials", "output_env_credentials", "true"],
+  ["setup-dotnet-cache-package-directories", "actions/setup-dotnet@0057852bfaa89a56745cba8c7296529d2fc39830", "cache-package-directories", "cache_package_directories", "~/.nuget/packages"]
+].freeze
+BUILD_PUSH_AWS_DOTNET_DESTINATION_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  step_cases = [["step-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.destination }}" } }, key]]
+  step_cases << ["step-twin-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { twin => "${{ matrix.destination }}" } }, twin] if twin
+  step_cases.each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("with: #{expected_key} must not interpolate unvalidated ${{ }} expressions") },
+      "validator self-test #{sub_name} must catch with: #{expected_key} interpolation, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.destination }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test job-with-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.destination }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test composite-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  static_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+      "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => static_value } }]
+    ) }
+  )
+  assert_true(
+    audit_workflow_or_template_doc("static-#{case_name}-ok", static_doc, require_workflow_call: false).empty?,
+    "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
   )
 end
 
