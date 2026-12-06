@@ -235,31 +235,54 @@ def action_with_destination_errors(label, with_node, context)
 end
 
 # Action `with:` inputs that carry credential material (`token:`,
-# `github-token:`, `ssh-key:`/`ssh-known-hosts:`, `password:`) are the same
-# pre-action hole one field over from the destination gate above: the
-# action writes the material to the runner (setup-node writes its token
-# into .npmrc for private registries, github-script plumbs github-token
-# into its toolkit context, docker/login writes username/password into the
-# docker client config, any ssh-capable action writes key/known-hosts
-# files) before any validating run: script can screen it, on a shared
-# self-hosted pool whose filesystem and configs outlive the job. The
-# checkout gate bans `token:`/`ssh-key:` for actions/checkout only, so a
-# template spelling `token: ${{ inputs.npm-token }}` on a pinned
-# setup-node step, `github-token:` on github-script, or `password:` on
-# docker/login passed this audit with zero errors while the runner
-# received caller-supplied credential material unscreened -- the same
-# credential hole the checkout field ban closed, through every other
-# action. Keys are matched case-insensitively (action input names are
+# `github-token:`, `ssh-key:`/`ssh-known-hosts:`, `password:`,
+# `credentials:`, `access-token:`, `api-key:`, `client-secret:`,
+# `aws-access-key-id:`/`aws-secret-access-key:`/`aws-session-token:`,
+# `ssh-private-key:`/`private-key:`) are the same pre-action hole one
+# field over from the destination gate above: the action writes the
+# material to the runner (setup-node writes its token into .npmrc for
+# private registries, github-script plumbs github-token into its toolkit
+# context, docker/login writes username/password into the docker client
+# config, any ssh-capable action writes key/known-hosts files,
+# google-github-actions/auth writes a service-account JSON `credentials:`
+# key file, configure-aws-credentials exports the aws-* key triple into
+# the job env/config, webfactory/ssh-agent loads an `ssh-private-key:`
+# into the ssh-agent, scanners like snyk take an `api-key:`, azure/login
+# takes a `client-secret:`) before any validating run: script can screen
+# it, on a shared self-hosted pool whose filesystem and configs outlive
+# the job. The checkout gate bans `token:`/`ssh-key:` for
+# actions/checkout only, so a template spelling `token: ${{ inputs.npm-token }}`
+# on a pinned setup-node step, `github-token:` on github-script, or
+# `password:` on docker/login passed this audit with zero errors while
+# the runner received caller-supplied credential material unscreened --
+# the same credential hole the checkout field ban closed, through every
+# other action. The five original names were the common spellings, not
+# the whole class: the same template spelling `credentials: ${{ inputs.gcp-key }}`
+# on google-github-actions/auth, `aws-secret-access-key: ${{ inputs.aws-secret }}`
+# on configure-aws-credentials, `ssh-private-key: ${{ inputs.ssh-key }}` on
+# webfactory/ssh-agent, `api-key:` on a scanner, `client-secret:` on
+# azure/login or `access-token:`/`private-key:` on any other credential-
+# taking action passed with zero errors while the runner received the
+# same caller-supplied credential material unscreened, one input name
+# over. Keys are matched case-insensitively (action input names are
 # case-insensitive, exactly like the checkout keys above) and the ban is
 # on presence, not interpolation, matching the checkout gate: no shared
 # template needs to set any action token (every action's default sourcing
 # / the job's own secrets wiring suffices), and a hardcoded token is as
 # much runner credential material as an interpolated one. Static
-# non-credential with: wiring stays legitimate. actions/checkout steps
-# are exempt here only because their own dedicated block below already
-# bans token:/ssh-key: with checkout-specific messages (and gains
+# non-credential with: wiring stays legitimate -- a bare `username:` (no
+# secret beside it), checkout's own `persist-credentials:` (a different
+# key, matched exactly, not a substring) and cache `key:`/`restore-keys:`
+# are not credential material. actions/checkout steps are exempt here
+# only because their own dedicated block below already bans
+# token:/ssh-key: with checkout-specific messages (and gains
 # ssh-known-hosts:/github-server-url: in this same change).
-CREDENTIAL_MATERIAL_WITH_KEYS = %w[token github-token ssh-key ssh-known-hosts password].freeze
+CREDENTIAL_MATERIAL_WITH_KEYS = %w[
+  token github-token ssh-key ssh-known-hosts password
+  credentials access-token api-key client-secret
+  aws-access-key-id aws-secret-access-key aws-session-token
+  ssh-private-key private-key
+].freeze
 
 def credential_with_errors(label, step, context)
   with_node = step.is_a?(Hash) ? step["with"] : nil
@@ -727,7 +750,10 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         end
         errors.concat(action_with_destination_errors(label, job["with"], "job #{job_id}"))
         # Same credential-material hole one level up: a reusable-call
-        # with: token:/github-token:/ssh-key:/ssh-known-hosts:/password:
+        # with: credential-material input (token:/github-token:/ssh-key:/
+        # ssh-known-hosts:/password:/credentials:/access-token:/api-key:/
+        # client-secret:/aws-access-key-id:/aws-secret-access-key:/
+        # aws-session-token:/ssh-private-key:/private-key:)
         # input forwards caller-supplied credential material to the callee
         # (which declares it as an input and may write it to the runner --
         # .npmrc, git config, docker client config -- before any validating
@@ -873,12 +899,14 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
             errors << "#{label}: step #{step["name"].inspect} env must not interpolate unvalidated ${{ }} expressions on an action (uses:) step"
           end
           errors.concat(action_with_destination_errors(label, step["with"], "step #{step["name"].inspect}"))
-          # Credential-material with: keys (token/github-token/ssh-key/
-          # ssh-known-hosts/password) on non-checkout actions: the checkout
-          # gate below bans token:/ssh-key: for actions/checkout only, so
-          # the same material on setup-node/github-script/docker-login
-          # passed silently until this generic gate. Checkout steps are
-          # exempt here (their dedicated block covers them).
+          # Credential-material with: keys (see CREDENTIAL_MATERIAL_WITH_KEYS)
+          # on non-checkout actions: the checkout gate below bans
+          # token:/ssh-key: for actions/checkout only, so the same material
+          # on setup-node/github-script/docker-login (and, one input name
+          # over, credentials:/aws-secret-access-key:/ssh-private-key: and
+          # friends on auth/AWS/ssh actions) passed silently until this
+          # generic gate. Checkout steps are exempt here (their dedicated
+          # block covers them).
           unless step["uses"].to_s.downcase.start_with?("actions/checkout@")
             errors.concat(credential_with_errors(label, step, "step #{step["name"].inspect}"))
           end
@@ -1544,7 +1572,8 @@ end
 # code-bearing-input gate.
 [
   ["github-script-static-script-ok", "actions/github-script@0057852bfaa89a56745cba8c7296529d2fc39830", { "script" => "const issues = await github.rest.issues.listForRepo({ owner: context.repo.owner, repo: context.repo.repo });\nconsole.log(issues.data.length);\n" }],
-  ["non-github-script-script-key-out-of-scope", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", { "script" => "${{ inputs.script }}" }]
+  ["non-github-script-script-key-out-of-scope", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", { "script" => "${{ inputs.script }}" }],
+  ["docker-login-username-only-ok", "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "registry" => "ghcr.io", "username" => "ci" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -2993,6 +3022,134 @@ assert_true(
       }
     ),
     "must not specify credential-material with: token:"
+  ],
+  [
+    "gcp-auth-credentials-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "GCP auth", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "credentials" => "${{ inputs.gcp-key }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: credentials:"
+  ],
+  [
+    "gcp-auth-access-token-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "GCP auth", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "access-token" => "${{ inputs.workload-token }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: access-token:"
+  ],
+  [
+    "snyk-api-key-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Snyk", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "api-key" => "${{ inputs.snyk-key }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: api-key:"
+  ],
+  [
+    "azure-client-secret-literal",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Azure login", "uses" => "azure/login@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "client-secret" => "hardcoded-secret" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: client-secret:"
+  ],
+  [
+    "aws-access-key-id-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Configure AWS", "uses" => "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "aws-access-key-id" => "${{ inputs.aws-key }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: aws-access-key-id:"
+  ],
+  [
+    "aws-secret-access-key-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Configure AWS", "uses" => "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "aws-secret-access-key" => "${{ inputs.aws-secret }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: aws-secret-access-key:"
+  ],
+  [
+    "aws-session-token-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Configure AWS", "uses" => "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "aws-session-token" => "${{ inputs.aws-token }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: aws-session-token:"
+  ],
+  [
+    "ssh-agent-ssh-private-key-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "SSH agent", "uses" => "webfactory/ssh-agent@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "ssh-private-key" => "${{ inputs.ssh-key }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: ssh-private-key:"
+  ],
+  [
+    "ssh-private-key-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "SSH agent", "uses" => "webfactory/ssh-agent@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "SSH-PRIVATE-KEY" => "${{ inputs.ssh-key }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: ssh-private-key:"
+  ],
+  [
+    "private-key-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Deploy", "uses" => "some/ssh-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "private-key" => "${{ inputs.deploy-key }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: private-key:"
+  ],
+  [
+    "job-with-credential-credentials",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "credentials" => "${{ inputs.gcp-key }}" } }
+      }
+    ),
+    "must not specify credential-material with: credentials:"
+  ],
+  [
+    "job-with-credential-aws-secret-access-key",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "aws-secret-access-key" => "${{ inputs.aws-secret }}" } }
+      }
+    ),
+    "must not specify credential-material with: aws-secret-access-key:"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -3928,6 +4085,33 @@ assert_true(
       )
     ),
     "with: script must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-gcp-auth-credentials-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "GCP auth", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "credentials" => "${{ inputs.gcp-key }}" } }]
+      )
+    ),
+    "must not specify credential-material with: credentials:"
+  ],
+  [
+    "composite-aws-secret-access-key-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Configure AWS", "uses" => "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "aws-secret-access-key" => "${{ inputs.aws-secret }}" } }]
+      )
+    ),
+    "must not specify credential-material with: aws-secret-access-key:"
+  ],
+  [
+    "composite-ssh-private-key-case-variant",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "SSH agent", "uses" => "webfactory/ssh-agent@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "SSH-PRIVATE-KEY" => "${{ inputs.ssh-key }}" } }]
+      )
+    ),
+    "must not specify credential-material with: ssh-private-key:"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
