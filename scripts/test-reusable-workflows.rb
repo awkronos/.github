@@ -1526,8 +1526,41 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       # static environment name. Only the inherit (non-mapping) form
       # is banned; any non-mapping value is rejected so a case or
       # spelling variant of inherit cannot slip through.
+      #
+      # The mapping form's VALUES are the same credential hole one
+      # field over, through a different shape than every with: key
+      # above: `secrets: {TOKEN: "${{ inputs.npm-token }}"}` forwards
+      # a caller-supplied *input* -- a value the platform never
+      # masks and echoes in the run's public inputs -- to the callee
+      # as its secret, which then writes it to the runner (.npmrc,
+      # git config, docker client config) exactly like the token:/
+      # github-token: with: inputs the credential gate bans by
+      # presence. `${{ matrix.* }}`, `${{ env.* }}`,
+      # `${{ steps.*.outputs.* }}`, `${{ vars.* }}` and
+      # `${{ github.event.* }}` values forward equally unmasked
+      # caller/matrix-controlled material, a static literal value
+      # embeds plaintext credential material in the YAML itself,
+      # and a format()-wrapped or partial interpolation
+      # (`prefix-${{ secrets.TOKEN }}`) transforms the secret
+      # unscreened -- all evaluated by the runner before any
+      # validating run: script can screen them. Only a whole-value
+      # secrets-context reference stays legitimate -- the
+      # sanctioned channel named above, plus the job's own
+      # `${{ github.token }}` (a secret value the platform already
+      # masks, forwarded whole, never transformed) -- so every
+      # other mapping value is rejected. No shared template needs
+      # to pass anything else this way; the named secrets mapping
+      # with secrets-context values is the sanctioned channel.
       if job.key?("secrets") && !job["secrets"].is_a?(Hash)
         errors << "#{label}: job #{job_id} must not use secrets: inherit (passes all caller secrets to the called workflow, bypassing its declared secrets contract)"
+      end
+      if job["secrets"].is_a?(Hash)
+        sanctioned_secret_value_re = /\A\$\{\{\s*(?:secrets\.[A-Za-z0-9_]+|github\.token)\s*\}\}\z/
+        job["secrets"].each do |secret_name, secret_value|
+          next if secret_value.is_a?(String) && secret_value.match?(sanctioned_secret_value_re)
+
+          errors << "#{label}: job #{job_id} secrets mapping values must be secrets-context references, got #{secret_name.inspect} => #{secret_value.inspect} (a caller/matrix-selected or static secrets value forwards unmasked credential material to the callee, bypassing the with: credential gate through the secrets channel)"
+        end
       end
       steps = job["steps"].to_a
       steps.each do |step|
@@ -2011,6 +2044,26 @@ assert_true(
     require_workflow_call: false
   ).empty?,
   "explicit named secrets mapping on a reusable-call job must pass audit_workflow_or_template_doc"
+)
+
+# A whole-value github.token secrets mapping value is legitimate and
+# must pass: it forwards the job's own masked token verbatim, unlike
+# inputs/matrix/static values which forward unmasked material.
+assert_true(
+  audit_workflow_or_template_doc(
+    "named-secrets-github-token",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => {
+          "permissions" => { "contents" => "read" },
+          "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262",
+          "secrets" => { "TOKEN" => "${{ github.token }}" }
+        }
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "secrets mapping value forwarding whole github.token must pass audit_workflow_or_template_doc"
 )
 
 # Static top-level env (no expression interpolation) is legitimate and must pass.
@@ -3138,6 +3191,51 @@ assert_true(
       }
     ),
     "must not use secrets: inherit"
+  ],
+  [
+    "job-secrets-mapping-inputs-value",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "secrets" => { "TOKEN" => "${{ inputs.npm-token }}" } }
+      }
+    ),
+    "secrets mapping values must be secrets-context references"
+  ],
+  [
+    "job-secrets-mapping-matrix-value",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "secrets" => { "TOKEN" => "${{ matrix.token }}" } }
+      }
+    ),
+    "secrets mapping values must be secrets-context references"
+  ],
+  [
+    "job-secrets-mapping-format-value",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "secrets" => { "TOKEN" => "${{ format('{0}', secrets.TOKEN) }}" } }
+      }
+    ),
+    "secrets mapping values must be secrets-context references"
+  ],
+  [
+    "job-secrets-mapping-static-literal",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "secrets" => { "TOKEN" => "hardcoded-plaintext-token" } }
+      }
+    ),
+    "secrets mapping values must be secrets-context references"
+  ],
+  [
+    "job-secrets-mapping-partial-secrets-value",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "secrets" => { "TOKEN" => "prefix-${{ secrets.TOKEN }}" } }
+      }
+    ),
+    "secrets mapping values must be secrets-context references"
   ],
   [
     "job-continue-on-error-true",
