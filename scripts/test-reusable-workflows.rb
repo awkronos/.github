@@ -240,6 +240,54 @@ def duplicate_key_errors(label, raw)
   ["#{label}: duplicate mapping keys are forbidden (duplicate keys resolve differently across YAML parsers -- this audit's Psych keeps the last value -- so the surviving value cannot be proven to be the one the platform executes)"]
 end
 
+# Merge keys (`<<:`) and alias references (`*name`) are the same
+# parser-ambiguity class one shape over. Psych resolves an inline merge
+# mapping explicit-wins, so a step spelling
+# `<<: {uses: evil/action@v1}` followed by `uses: actions/checkout@<sha>`
+# (or a merged env interpolating `${{ }}` beside a static explicit env, a
+# merged persist-credentials: true beside an explicit false, a merged
+# concurrency group cancelling main beside a SHA-keyed explicit one) parses
+# as the benign value and passes every parsed gate below -- while any
+# consumer that resolves merges merged-wins executes the evil value. Alias
+# references are rejected by this harness's own `YAML.safe_load(...,
+# aliases: false)` loader outright (an unhandled exception, not a contract
+# failure), and the parsed audit alone cannot prove either construct's
+# surviving value is the one the platform executes, so both are rejected at
+# the raw AST level alongside the duplicate-key ban. A `<<` key is flagged
+# regardless of quoting (Psych merges a quoted `"<<"` too); anchor-only
+# scalars (`uses: &u <sha>`, no reference) carry no key-selection ambiguity
+# and stay legitimate, as do shell heredocs (`<<'PY'`) inside run: block
+# scalars, which parse as plain scalar content, never as keys. Unparseable
+# input is rejected by safe_load before this scan runs on real files, so a
+# syntax error here returns no flags.
+def merge_or_alias_in_node?(node)
+  case node
+  when Psych::Nodes::Alias
+    true
+  when Psych::Nodes::Mapping
+    node.children.each_slice(2) do |key, value|
+      return true if key.is_a?(Psych::Nodes::Scalar) && key.value.to_s == "<<"
+      return true if merge_or_alias_in_node?(key) || merge_or_alias_in_node?(value)
+    end
+    false
+  when Psych::Nodes::Sequence, Psych::Nodes::Document
+    node.children.any? { |child| merge_or_alias_in_node?(child) }
+  else
+    false
+  end
+end
+
+def yaml_merge_alias_errors(label, raw)
+  flagged = begin
+    merge_or_alias_in_node?(Psych.parse(raw.to_s))
+  rescue Psych::SyntaxError
+    false
+  end
+  return [] unless flagged
+
+  ["#{label}: YAML merge keys (<<) and aliases (*name) are forbidden (merge keys and aliases resolve differently across YAML parsers -- this audit's Psych merges inline <<: mappings explicit-wins and the harness loader rejects aliases outright -- so the surviving value cannot be proven to be the one the platform executes, the same parser-ambiguity class as duplicate keys)"]
+end
+
 # Validates SHA-keyed main concurrency, least-privilege permissions, 40-hex SHA action pins,
 # self-hosted runner labels, and zero inline ${{ }} in any `run:` block. Returns an array of violations.
 def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
@@ -1502,6 +1550,125 @@ end
   )
 end
 
+# Self-test the YAML merge-key/alias raw scan: Psych resolves a `<<:` merge
+# mapping explicit-wins (proven below), so a step spelling
+# `<<: {uses: evil/action@v1}` followed by `uses: actions/checkout@<sha>`
+# (a uses: step whose merged env interpolates `${{ inputs.cmd }}` beside a
+# static explicit env, a `with:` whose merged persist-credentials is true
+# beside an explicit false, a top-level `concurrency:` whose merged group
+# cancels main beside a SHA-keyed explicit one) parses as the benign value
+# and passes the parsed audit alone -- while any consumer that resolves
+# merges merged-wins executes the evil value. The parsed audit alone
+# cannot prove which value the platform executes (the same
+# parser-ambiguity class as the duplicate-key ban above), so the raw AST
+# scan rejects merge keys and alias references anywhere in the document
+# outright. Prove each merge shape passes the parsed audit alone yet is
+# flagged by the raw scan, that an alias reference is flagged by the raw
+# scan, and that anchor-only scalars (anchors without references) and shell
+# heredocs inside run: block scalars stay clean.
+assert_true(
+  YAML.safe_load("step:\n  <<: {uses: evil}\n  uses: pinned\n", aliases: false) == { "step" => { "uses" => "pinned" } },
+  "Psych must resolve merge keys explicit-wins (the parser behavior the merge scan defends against)"
+)
+
+{
+  "merge-uses-evil-with-explicit-pinned" => with_steps(
+    DUPLICATE_BASE_TEMPLATE,
+    [
+      "      - name: Checkout",
+      "        <<: {uses: evil/action@v1}",
+      "        uses: #{PINNED_CHECKOUT_USES}",
+      "        with:",
+      "          persist-credentials: false"
+    ]
+  ),
+  "merge-env-interpolation-with-explicit-static" => with_steps(
+    DUPLICATE_BASE_TEMPLATE,
+    [
+      "      - name: Checkout",
+      "        uses: #{PINNED_CHECKOUT_USES}",
+      "        <<: {env: {FOO: \"${{ inputs.cmd }}\"}}",
+      "        env: {FOO: static}",
+      "        with:",
+      "          persist-credentials: false"
+    ]
+  ),
+  "merge-persist-true-with-explicit-false" => with_steps(
+    DUPLICATE_BASE_TEMPLATE,
+    [
+      "      - name: Checkout",
+      "        uses: #{PINNED_CHECKOUT_USES}",
+      "        with:",
+      "          <<: {persist-credentials: true}",
+      "          persist-credentials: false"
+    ]
+  ),
+  "merge-concurrency-cancel-with-explicit-sha-keyed" => DUPLICATE_BASE_TEMPLATE.sub(
+    "concurrency:\n  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}\n  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}",
+    "concurrency:\n  <<: {group: \"ci-${{ github.ref }}\", cancel-in-progress: true}\n  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}\n  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}"
+  )
+}.each do |shape_name, raw_bad|
+  parsed = YAML.safe_load(raw_bad, aliases: false)
+  parsed_errs = audit_workflow_or_template_doc("merge-#{shape_name}", parsed, require_workflow_call: false)
+  assert_true(
+    parsed_errs.empty?,
+    "merge shape #{shape_name} must pass the parsed audit alone (proves the gap), got #{parsed_errs.inspect}"
+  )
+  raw_errs = yaml_merge_alias_errors("merge-#{shape_name}", raw_bad)
+  assert_true(
+    raw_errs.any? { |e| e.include?("merge") },
+    "merge shape #{shape_name} must be flagged by the raw scan, got #{raw_errs.inspect}"
+  )
+end
+
+# A cleaner merge fixture: a single merge key whose merged content has no
+# explicit counterpart still parses merged-in (so the parsed audit already
+# rejects the dangerous keys it injects), yet the raw scan rejects the merge
+# key itself as defence in depth -- no compliant template needs `<<:`.
+MERGE_ONLY_CLEAN = with_steps(
+  DUPLICATE_BASE_TEMPLATE,
+  [
+    "      - name: Checkout",
+    "        <<: {uses: #{PINNED_CHECKOUT_USES}}",
+    "        with:",
+    "          persist-credentials: false"
+  ]
+)
+assert_true(
+  audit_workflow_or_template_doc("merge-only", YAML.safe_load(MERGE_ONLY_CLEAN, aliases: false), require_workflow_call: false).empty?,
+  "merge-only fixture must pass the parsed audit alone"
+)
+assert_true(
+  yaml_merge_alias_errors("merge-only", MERGE_ONLY_CLEAN).any? { |e| e.include?("merge") },
+  "merge-only fixture must be flagged by the raw scan"
+)
+
+# Aliases cannot be parsed by the harness loader at all (aliases: false
+# raises), so no parsed-pass proof applies; the raw scan still rejects the
+# alias reference descriptively instead of leaving an unhandled exception.
+MERGE_ALIAS_SHAPE = "base: &b {uses: evil/action@v1}\nstep:\n  <<: *b\n  name: x\n"
+assert_true(
+  yaml_merge_alias_errors("merge-alias", MERGE_ALIAS_SHAPE).any? { |e| e.include?("merge") },
+  "merge-alias shape must be flagged by the raw scan"
+)
+begin
+  YAML.safe_load(MERGE_ALIAS_SHAPE, aliases: false)
+  assert_true(false, "YAML.safe_load with aliases: false must raise on alias references")
+rescue Psych::AliasesNotEnabled
+  # Expected: the harness loader fails closed on aliases.
+end
+
+{
+  "anchor-only-scalar" => "uses: &u actions/checkout@#{PINNED_CHECKOUT_USES.split("@").last}\nname: x\n",
+  "run-heredoc-content" => "steps:\n  - name: Check\n    run: |\n      dummy() { python3 - <<'PY'\n      }\n      dummy\n",
+  "distinct-keys" => "name: X\non: [push]\njobs: {}\n"
+}.each do |shape_name, raw_ok|
+  assert_true(
+    yaml_merge_alias_errors("merge-#{shape_name}", raw_ok).empty?,
+    "merge-free shape #{shape_name} must pass the raw scan"
+  )
+end
+
 # Self-test the composite action validator so its checkout-credential and pin gates stay
 # non-vacuous even though today's hosted-lean-build action never checks out.
 valid_composite_fixture = YAML.safe_load(<<~YAML, aliases: false)
@@ -1684,7 +1851,7 @@ if Dir.exist?(TEMPLATES_DIR)
     tpl_raw = File.read(tpl_path)
     assert_true(!tpl_raw.match?(/^\s*\t/), "#{rel_tpl}: tab indentation is forbidden in YAML")
     tpl_doc = YAML.safe_load(tpl_raw, aliases: false)
-    errs = yaml_boolean_synonym_errors(rel_tpl, tpl_raw) + duplicate_key_errors(rel_tpl, tpl_raw) + audit_workflow_or_template_doc(rel_tpl, tpl_doc, require_workflow_call: false)
+    errs = yaml_boolean_synonym_errors(rel_tpl, tpl_raw) + duplicate_key_errors(rel_tpl, tpl_raw) + yaml_merge_alias_errors(rel_tpl, tpl_raw) + audit_workflow_or_template_doc(rel_tpl, tpl_doc, require_workflow_call: false)
     assert_true(errs.empty?, errs.join("\n"))
   end
 end
@@ -1697,7 +1864,7 @@ action_files.each do |action_path|
   rel_action = action_path.sub("#{ROOT}/", "")
   action_raw = File.read(action_path)
   action_doc = YAML.safe_load(action_raw, aliases: false)
-  errs = yaml_boolean_synonym_errors(rel_action, action_raw) + duplicate_key_errors(rel_action, action_raw) + audit_composite_action_doc(rel_action, action_doc)
+  errs = yaml_boolean_synonym_errors(rel_action, action_raw) + duplicate_key_errors(rel_action, action_raw) + yaml_merge_alias_errors(rel_action, action_raw) + audit_composite_action_doc(rel_action, action_doc)
   assert_true(errs.empty?, errs.join("\n"))
 end
 
@@ -1725,7 +1892,7 @@ all_workflow_files.each do |name|
   data = YAML.safe_load(raw, aliases: false)
   parsed[name] = data
 
-  errs = yaml_boolean_synonym_errors(name, raw) + duplicate_key_errors(name, raw) + audit_workflow_or_template_doc(name, data, require_workflow_call: true)
+  errs = yaml_boolean_synonym_errors(name, raw) + duplicate_key_errors(name, raw) + yaml_merge_alias_errors(name, raw) + audit_workflow_or_template_doc(name, data, require_workflow_call: true)
   assert_true(errs.empty?, errs.join("\n"))
 
   inputs = workflow_inputs(data)
