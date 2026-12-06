@@ -191,7 +191,9 @@ end
 # `version-file:`, `settings-path:`, `cache-directory:`, `files:`,
 # `asset_path:`, `name:`, `pattern:`, `repository:`, `run-id:`,
 # `body_path:`, `body-path:`, `tag_name:`, `target_commitish:`,
-# `issue-number:`, `upload_url:`, `builder:`, `platforms:`) or a
+# `issue-number:`, `upload_url:`, `builder:`, `platforms:`,
+# `image-ref:`, `scan-ref:`, `cache-dir:`, `docker-host:`, `sbom:`,
+# `vex:`, `config:`) or a
 # network destination (`registry-url:`, `registry:`, `endpoint:`,
 # `source-url:`, `github-api-url:`) are evaluated by
 # the runner before
@@ -427,7 +429,33 @@ end
 # `key:`/`restore-keys:` and `cache-dependency-path:` are not
 # destinations (the latter is not an exact destination key) and keep
 # their existing sanctioned interpolations.
-ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy].freeze
+# The scanner spellings are the same file/image/network selection
+# holes one action over again, and several are hyphen/underscore
+# neighbours of gated keys. aquasecurity/trivy-action's `image-ref:`
+# names the image the scanner pulls and scans (the hyphen twin of
+# the already-gated `image:` on anchore/scan-action) and its
+# `scan-ref:` names the scan target the scanner resolves (the exact
+# analogue of the already-gated `image:`/`path:` selection), while
+# its `cache-dir:` names the directory the scanner's vulnerability
+# database and image layers are cached in (the hyphen twin of the
+# already-gated `cache-directory:`) and its `docker-host:` names the
+# Docker daemon endpoint the scanner connects to for container
+# inspection (a network destination one input name over from the
+# already-gated setup-buildx `endpoint:`). anchore/scan-action's
+# `sbom:` names the SBOM file the scanner reads (a file-read
+# destination one input name over from the already-gated `path:`),
+# its `vex:` names the VEX documents file the scanner reads to
+# suppress vulnerabilities (the exact analogue of `config-file:`)
+# and its `config:` names the Grype configuration files the scanner
+# reads for scan behaviour (the bare neighbour of the already-gated
+# `config-file:`). All seven passed this audit with zero errors
+# while the runner scanned a caller-chosen image/target, cached to
+# a caller-selected directory, connected to a caller-chosen Docker
+# daemon, and read caller-selected SBOM/VEX/config files on the
+# shared self-hosted pool. All seven now hold to the same sanctioned
+# set; keys stay matched case-insensitively and the shared function
+# already covers job-level reusable-call with: and composite steps.
+ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config].freeze
 
 def action_with_destination_errors(label, with_node, context)
   return [] unless with_node.is_a?(Hash)
@@ -1985,7 +2013,9 @@ assert_true(
   ["static-attest-subject", "actions/attest@0057852bfaa89a56745cba8c7296529d2fc39830", { "subject-name" => "ghcr.io/awkronos/app", "subject-digest" => "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }],
   ["static-anchore-image-output-file", "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "image" => "ghcr.io/awkronos/app:latest", "output-file" => "scan.sarif" }],
   ["static-codeql-config-file-db-location", "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "config-file" => "./codeql-config.yml", "db-location" => "${{ runner.temp }}/codeql-db" }],
-  ["static-aws-http-proxy", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", { "http-proxy" => "http://proxy.internal:8080" }]
+  ["static-aws-http-proxy", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", { "http-proxy" => "http://proxy.internal:8080" }],
+  ["static-trivy-scanner-destinations", "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "scan-ref" => ".", "image-ref" => "alpine:3.19", "cache-dir" => "${{ runner.temp }}/trivy-cache", "docker-host" => "unix:///var/run/docker.sock" }],
+  ["static-anchore-sbom-vex-config", "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "sbom" => "./sbom.json", "vex" => "./vex.json", "config" => "./grype.yaml" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -4936,6 +4966,112 @@ assert_true(
       }
     ),
     "with: branch must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-image-ref-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "image-ref" => "${{ inputs.scan-image }}" } }]
+        )
+      }
+    ),
+    "with: image-ref must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-scan-ref-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "scan-ref" => "${{ matrix.scan-target }}" } }]
+        )
+      }
+    ),
+    "with: scan-ref must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-cache-dir-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "cache-dir" => "${{ inputs.trivy-cache-dir }}" } }]
+        )
+      }
+    ),
+    "with: cache-dir must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-docker-host-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "docker-host" => "${{ inputs.docker-host }}" } }]
+        )
+      }
+    ),
+    "with: docker-host must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "anchore-sbom-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "sbom" => "${{ inputs.sbom-file }}" } }]
+        )
+      }
+    ),
+    "with: sbom must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "anchore-vex-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "vex" => "${{ inputs.vex-file }}" } }]
+        )
+      }
+    ),
+    "with: vex must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "anchore-config-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "config" => "${{ inputs.grype-config }}" } }]
+        )
+      }
+    ),
+    "with: config must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-image-ref-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "IMAGE-REF" => "${{ inputs.scan-image }}" } }]
+        )
+      }
+    ),
+    "with: image-ref must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-image-ref-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "image-ref" => "${{ inputs.scan-image }}" } }
+      }
+    ),
+    "with: image-ref must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-cache-dir-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "cache-dir" => "${{ inputs.trivy-cache-dir }}" } }
+      }
+    ),
+    "with: cache-dir must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -6132,6 +6268,33 @@ assert_true(
       )
     ),
     "with: builder must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-trivy-image-ref-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "image-ref" => "${{ inputs.scan-image }}" } }]
+      )
+    ),
+    "with: image-ref must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-trivy-cache-dir-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "cache-dir" => "${{ inputs.trivy-cache-dir }}" } }]
+      )
+    ),
+    "with: cache-dir must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-anchore-sbom-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "sbom" => "${{ inputs.sbom-file }}" } }]
+      )
+    ),
+    "with: sbom must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
