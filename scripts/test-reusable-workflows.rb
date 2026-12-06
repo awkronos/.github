@@ -1546,7 +1546,7 @@ end
 # `version:`/`cache:` spellings stay out for the
 # pnpm/setup-node wiring collision already documented
 # above.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout sparse-checkout sparse-checkout-cone-mode prefix suffix latest results_format publish_results filter fetch-tags set-safe-directory show-progress ssh-strict ssh-user server store-dir external-repository-queries gist-id skip-token-revoke logout environment token-format architecture check-latest distribution dotnet-quality allow-prereleases lts allow-alpha dotnet-channel workloads python-arch freethreaded download-from-astral-mirror manifest-file venv-path checksum require-checksums java-package mvn-toolchain-vendor verify-signature verify-signature-public-key server-password-env-var server-username-env-var gpg-passphrase-env-var base-url server-url skip-queries post-processed-sarif-path subject-path predicate-path predicate predicate-type push-to-registry workdir config-inline ref sha matrix expect-error check_name debug-artifact-name debug-database-name subject-checksums sbom-path subject-version create-storage-record show-summary artifact-ids merge-multiple skip-decompress digest-mismatch aws-profile allowed-account-ids force-skip-oidc unset-current-credentials use-existing-credentials python-version go-version java-version dotnet-version ruby-version php-version overwrite retention-days save-always toolchain python-preference lookup-only lean4checker].freeze
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout sparse-checkout sparse-checkout-cone-mode prefix suffix latest results_format publish_results filter fetch-tags set-safe-directory show-progress ssh-strict ssh-user server store-dir external-repository-queries gist-id skip-token-revoke logout environment token-format architecture check-latest distribution dotnet-quality allow-prereleases lts allow-alpha dotnet-channel workloads python-arch freethreaded download-from-astral-mirror manifest-file venv-path checksum require-checksums java-package mvn-toolchain-vendor verify-signature verify-signature-public-key server-password-env-var server-username-env-var gpg-passphrase-env-var base-url server-url skip-queries post-processed-sarif-path subject-path predicate-path predicate predicate-type push-to-registry workdir config-inline ref sha matrix expect-error check_name debug-artifact-name debug-database-name subject-checksums sbom-path subject-version create-storage-record show-summary artifact-ids merge-multiple skip-decompress digest-mismatch aws-profile allowed-account-ids force-skip-oidc unset-current-credentials use-existing-credentials python-version go-version java-version dotnet-version ruby-version php-version overwrite retention-days save-always toolchain python-preference lookup-only lean4checker php-version-file ini-file extensions ini-values coverage rubygems bundler bundler-cache windows-toolchain self-hosted cache-version].freeze
 # The toolchain-selection and cache lookup-only spellings are the
 # same binary-selection / cache-lifecycle holes one input name over
 # from already-gated neighbours, on the three toolchain/cache
@@ -1598,6 +1598,55 @@ ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-
 # case-insensitively (`lean4checker:` is spaceless, so it has
 # no separator twin), and the shared function already covers
 # job-level reusable-call with: and composite steps.
+# The remaining setup-php/setup-ruby spellings are the same
+# binary/config-selection holes one action over from the
+# already-gated setup spellings above, on the two pinned setup
+# actions whose non-version inputs were never swept.
+# shivammathur/setup-php's `php-version-file:` names the file
+# the action reads the PHP version from -- the exact analogue
+# of the already-gated node/python/go `*-version-file:` inputs
+# it was never swept alongside -- its `ini-file:` names the
+# base php.ini the action reads (the config-file twin of the
+# already-gated `config-file:`), its `extensions:` names the
+# PHP extensions installed (native binaries the interpreter
+# then loads) and its `coverage:` names the coverage driver
+# installed (xdebug/pcov/none) -- the binary-selection twins
+# of the already-gated `workloads:`/`tools:`, and its
+# `ini-values:` names the php.ini values the action writes
+# (interpreter configuration deciding which files the
+# interpreter loads, the config-content twin of the
+# already-gated bake `vars:`/`set:`). ruby/setup-ruby's
+# `rubygems:`/`bundler:` name the RubyGems/Bundler versions the
+# action downloads and executes (`gem update --system` and the
+# Bundler install -- the version-binary twins of the
+# already-gated direct `*-version:` inputs), its
+# `bundler-cache:` runs `bundle install` (executing the
+# Gemfile's dependency code and caching the result) and its
+# `cache-version:` keys that cache -- the execution/cache-
+# lifecycle twins of the already-gated `save-always:`/
+# `lookup-only:` -- its `windows-toolchain:` selects the
+# MSYS2/build-tool toolchain installed or none (the toolchain-
+# install twin of the already-gated `distribution:`) and its
+# `self-hosted:` selects the prebuilt-vs-source-built Ruby
+# binary flavour (the binary-flavour twin of the already-gated
+# `architecture:`). All eleven passed this audit with zero
+# errors while the runner downloaded and executed
+# caller-selected toolchain binaries and extensions, read
+# caller-selected version/ini files, wrote caller-selected
+# interpreter configuration and ran `bundle install`
+# unscreened. All eleven now hold to the sanctioned set
+# (static selections stay legitimate); keys stay matched
+# case-insensitively, the hyphen/underscore twins
+# (php_version_file, ini_file, ini_values, bundler_cache,
+# windows_toolchain, self_hosted, cache_version) derive
+# mechanically (`extensions:`/`coverage:`/`rubygems:`/
+# `bundler:` are spaceless, so they have no separator twin),
+# and the shared function already covers job-level
+# reusable-call with: and composite steps. setup-php's
+# `tools:` needs no entry: the exact name is already in the
+# list above via codeql-action/init's `tools:`, and setup-
+# ruby/php `token:`/`github-token:` stay in the credential
+# presence ban below, not this sanctioned set.
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -11006,6 +11055,89 @@ LEAN_ACTION_ALIAS_FIXTURES = [
   ["lean-action-lean4checker", "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "lean4checker", nil, "true"]
 ].freeze
 LEAN_ACTION_ALIAS_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  step_cases = [["step-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { key => "${{ inputs.value }}" } }, key]]
+  step_cases << ["step-twin-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { twin => "${{ matrix.value }}" } }, twin] if twin
+  step_cases.each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("with: #{expected_key} must not interpolate unvalidated ${{ }} expressions") },
+      "validator self-test #{sub_name} must catch with: #{expected_key} interpolation, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.value }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test job-with-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Step", "uses" => uses, "with" => { key => "${{ inputs.value }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test composite-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  static_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+      "steps" => [{ "name" => "Step", "uses" => uses, "with" => { key => static_value } }]
+    ) }
+  )
+  assert_true(
+    audit_workflow_or_template_doc("static-#{case_name}-ok", static_doc, require_workflow_call: false).empty?,
+    "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Self-test the remaining setup-php/setup-ruby spellings (see the
+# destination-list note above): shivammathur/setup-php's
+# `php-version-file:` names the file the action reads the PHP
+# version from (the exact analogue of the already-gated
+# node/python/go `*-version-file:` inputs), its `ini-file:` names
+# the base php.ini the action reads, its `extensions:` names the
+# PHP extensions installed (native code the interpreter then
+# loads), its `coverage:` names the coverage driver installed
+# (xdebug/pcov/none) and its `ini-values:` names the php.ini
+# values the action writes (interpreter configuration deciding
+# which files the interpreter loads); ruby/setup-ruby's
+# `rubygems:`/`bundler:` name the RubyGems/Bundler versions the
+# action downloads and executes (`gem update --system` /
+# the Bundler install) -- the version-binary twins of the
+# already-gated direct `*-version:` inputs -- its
+# `bundler-cache:` runs `bundle install` (executing the
+# Gemfile's dependency code and caching the result) and its
+# `cache-version:` keys that cache, its `windows-toolchain:`
+# selects the MSYS2/build-tool toolchain installed (or none)
+# and its `self-hosted:` selects the prebuilt-vs-source-built
+# Ruby binary flavour -- the binary-flavour twin of the
+# already-gated `architecture:`. All eleven passed this audit
+# with zero errors while the runner downloaded and executed
+# caller-selected toolchain binaries and extensions, read
+# caller-selected version/ini files, wrote caller-selected
+# interpreter configuration and ran `bundle install` unscreened.
+# All eleven now hold to the sanctioned set (static selections
+# stay legitimate); keys stay matched case-insensitively, the
+# hyphen/underscore twins derive mechanically (`extensions:` /
+# `coverage:` / `rubygems:` / `bundler:` are spaceless, so they
+# have no separator twin), and the shared function already
+# covers job-level reusable-call with: and composite steps.
+SETUP_PHP_RUBY_FIXTURES = [
+  ["setup-php-version-file", "actions/setup-php@0057852bfaa89a56745cba8c7296529d2fc39830", "php-version-file", "php_version_file", ".php-version"],
+  ["setup-php-ini-file", "actions/setup-php@0057852bfaa89a56745cba8c7296529d2fc39830", "ini-file", "ini_file", "php.ini"],
+  ["setup-php-extensions", "actions/setup-php@0057852bfaa89a56745cba8c7296529d2fc39830", "extensions", nil, "curl,mbstring"],
+  ["setup-php-ini-values", "actions/setup-php@0057852bfaa89a56745cba8c7296529d2fc39830", "ini-values", "ini_values", "memory_limit=512M"],
+  ["setup-php-coverage", "actions/setup-php@0057852bfaa89a56745cba8c7296529d2fc39830", "coverage", nil, "xdebug"],
+  ["setup-ruby-rubygems", "actions/setup-ruby@0057852bfaa89a56745cba8c7296529d2fc39830", "rubygems", nil, "latest"],
+  ["setup-ruby-bundler", "actions/setup-ruby@0057852bfaa89a56745cba8c7296529d2fc39830", "bundler", nil, "latest"],
+  ["setup-ruby-bundler-cache", "actions/setup-ruby@0057852bfaa89a56745cba8c7296529d2fc39830", "bundler-cache", "bundler_cache", true],
+  ["setup-ruby-windows-toolchain", "actions/setup-ruby@0057852bfaa89a56745cba8c7296529d2fc39830", "windows-toolchain", "windows_toolchain", "default"],
+  ["setup-ruby-self-hosted", "actions/setup-ruby@0057852bfaa89a56745cba8c7296529d2fc39830", "self-hosted", "self_hosted", true],
+  ["setup-ruby-cache-version", "actions/setup-ruby@0057852bfaa89a56745cba8c7296529d2fc39830", "cache-version", "cache_version", "v1"]
+].freeze
+SETUP_PHP_RUBY_FIXTURES.each do |case_name, uses, key, twin, static_value|
   step_cases = [["step-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { key => "${{ inputs.value }}" } }, key]]
   step_cases << ["step-twin-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { twin => "${{ matrix.value }}" } }, twin] if twin
   step_cases.each do |sub_name, step, expected_key|
