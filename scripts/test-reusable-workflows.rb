@@ -86,6 +86,15 @@ def defaults_run_shell(node)
   run.is_a?(Hash) ? run["shell"] : nil
 end
 
+# Safely extract `defaults.run.working-directory` without raising when an
+# intermediate level is not a mapping (malformed shapes are rejected by
+# other gates).
+def defaults_run_working_directory(node)
+  defaults = node.is_a?(Hash) ? node["defaults"] : nil
+  run = defaults.is_a?(Hash) ? defaults["run"] : nil
+  run.is_a?(Hash) ? run["working-directory"] : nil
+end
+
 def defaults_case_variant_errors(label, node, context)
   defaults = node.is_a?(Hash) ? node["defaults"] : nil
   run = defaults.is_a?(Hash) ? defaults["run"] : nil
@@ -105,6 +114,44 @@ def shell_interpolation_errors(label, shell_value, context)
   return [] unless shell_value.to_s.include?("${{")
 
   ["#{label}: #{context} shell must not interpolate unvalidated ${{ }} expressions (caller-controlled shell selects the interpreter/command that launches the step)"]
+end
+
+# `working-directory:` selects the directory the runner uses to launch a
+# step's `run:` script (and, via `defaults.run`, every run step in the
+# job/workflow), and is evaluated before any validating run script can
+# screen it. Caller/matrix-controlled interpolation
+# (`working-directory: ${{ matrix.wd }}`, `${{ inputs.wd }}` at step level,
+# `${{ github.event... }}`, `${{ format(...) }}`) therefore chooses the
+# execution directory unscreened -- the same pre-execution hole already
+# banned for `shell:`, one field over. On the shared self-hosted pool an
+# absolute path or `../` traversal runs the step inside a sibling job's
+# workspace or runner-temp, reading its files and writing its caches.
+# Static paths stay legitimate, as do the sanctioned workspace/runner-temp
+# expressions every shared reusable already uses (`${{ github.workspace }}`,
+# `${{ runner.temp }}`, including workspace-relative compositions such as
+# `${{ github.workspace }}/sub`). Step-level working-directory additionally
+# bans `${{ inputs.* }}` (no shared step needs it, and no validating
+# script consumes a step-level value); only at `defaults.run` level is the
+# sanctioned `${{ inputs.working-directory }}` form kept, whose input
+# default every shared reusable pins to "." and whose consuming scripts
+# (e.g. resolve-pnpm) validate the value, mirroring the sanctioned
+# fromJSON(inputs.runs-on) runs-on exception below.
+SANCTIONED_STEP_WORKING_DIRECTORY_EXPRS = [
+  "${{ github.workspace }}",
+  "${{ runner.temp }}"
+].freeze
+SANCTIONED_DEFAULTS_WORKING_DIRECTORY_EXPRS = (
+  SANCTIONED_STEP_WORKING_DIRECTORY_EXPRS + ["${{ inputs.working-directory }}"]
+).freeze
+
+def working_directory_interpolation_errors(label, wd_value, allowed_exprs, context)
+  flagged = collect_strings(wd_value).any? do |s|
+    stripped = allowed_exprs.reduce(s.to_s) { |acc, expr| acc.gsub(expr, "") }
+    stripped.include?("${{")
+  end
+  return [] unless flagged
+
+  ["#{label}: #{context} working-directory must not interpolate unvalidated ${{ }} expressions (caller-controlled working-directory selects the directory that launches the step, before any validating run script can screen it)"]
 end
 
 def collect_strings(node, out = [])
@@ -299,6 +346,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
   errors.concat(case_variant_errors(label, data, WORKFLOW_STRUCTURAL_KEYS, "workflow"))
   errors.concat(defaults_case_variant_errors(label, data, "workflow"))
   errors.concat(shell_interpolation_errors(label, defaults_run_shell(data), "workflow defaults.run"))
+  errors.concat(working_directory_interpolation_errors(label, defaults_run_working_directory(data), SANCTIONED_DEFAULTS_WORKING_DIRECTORY_EXPRS, "workflow defaults.run"))
 
   if require_workflow_call
     on_cfg = data["on"] || data[true]
@@ -347,6 +395,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       errors.concat(case_variant_errors(label, job, JOB_STRUCTURAL_KEYS, "job #{job_id}"))
       errors.concat(defaults_case_variant_errors(label, job, "job #{job_id}"))
       errors.concat(shell_interpolation_errors(label, defaults_run_shell(job), "job #{job_id} defaults.run"))
+      errors.concat(working_directory_interpolation_errors(label, defaults_run_working_directory(job), SANCTIONED_DEFAULTS_WORKING_DIRECTORY_EXPRS, "job #{job_id} defaults.run"))
       # runs-on selects the execution environment for every step in the job.
       # The hosted-runner ban in this audit only sees literal label strings, so an
       # expression-selected runner (`runs-on: ${{ matrix.os }}`,
@@ -451,6 +500,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       steps.each do |step|
         errors.concat(case_variant_errors(label, step, STEP_STRUCTURAL_KEYS, "step #{step["name"].inspect}"))
         errors.concat(shell_interpolation_errors(label, step["shell"], "step #{step["name"].inspect}"))
+        errors.concat(working_directory_interpolation_errors(label, step["working-directory"], SANCTIONED_STEP_WORKING_DIRECTORY_EXPRS, "step #{step["name"].inspect}"))
         if step.key?("continue-on-error") && step["continue-on-error"] != false
           errors << "#{label}: step #{step["name"].inspect} continue-on-error must be false (failure masking reports green on red)"
         end
@@ -549,6 +599,7 @@ def audit_composite_action_doc(label, data)
   steps.each do |step|
     errors.concat(case_variant_errors(label, step, STEP_STRUCTURAL_KEYS, "step #{step["name"].inspect}"))
     errors.concat(shell_interpolation_errors(label, step["shell"], "step #{step["name"].inspect}"))
+    errors.concat(working_directory_interpolation_errors(label, step["working-directory"], SANCTIONED_STEP_WORKING_DIRECTORY_EXPRS, "step #{step["name"].inspect}"))
     if step.key?("continue-on-error") && step["continue-on-error"] != false
       errors << "#{label}: step #{step["name"].inspect} continue-on-error must be false (failure masking reports green on red)"
     end
@@ -811,6 +862,45 @@ assert_true(
     require_workflow_call: false
   ).empty?,
   "static defaults.run.shell must pass audit_workflow_or_template_doc"
+)
+
+# Static and sanctioned-expression working-directory values are legitimate
+# and must pass: step-level static paths and ${{ github.workspace }} /
+# ${{ runner.temp }} (including a workspace-relative composition), and the
+# sanctioned ${{ inputs.working-directory }} form at defaults.run level
+# (whose input default the per-workflow contracts pin to ".").
+[
+  ["step-wd-static", { "name" => "Check", "working-directory" => "sub/dir", "run" => "true" }],
+  ["step-wd-workspace", { "name" => "Check", "working-directory" => "${{ github.workspace }}", "run" => "true" }],
+  ["step-wd-workspace-sub", { "name" => "Check", "working-directory" => "${{ github.workspace }}/sub", "run" => "true" }],
+  ["step-wd-runner-temp", { "name" => "Check", "working-directory" => "${{ runner.temp }}", "run" => "true" }]
+].each do |case_name, step|
+  assert_true(
+    audit_workflow_or_template_doc(
+      case_name,
+      valid_template_fixture.merge(
+        "jobs" => {
+          "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step])
+        }
+      ),
+      require_workflow_call: false
+    ).empty?,
+    "sanctioned working-directory #{case_name} must pass audit_workflow_or_template_doc"
+  )
+end
+assert_true(
+  audit_workflow_or_template_doc(
+    "defaults-wd-inputs-sanctioned",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "defaults" => { "run" => { "working-directory" => "${{ inputs.working-directory }}" } }
+        )
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "sanctioned defaults.run.working-directory ${{ inputs.working-directory }} must pass audit_workflow_or_template_doc"
 )
 
 # Uppercase checkout spelling with persist-credentials: false is compliant.
@@ -1196,6 +1286,71 @@ assert_true(
     "workflow-defaults-shell-interpolation",
     valid_template_fixture.merge("defaults" => { "run" => { "shell" => "${{ inputs.shell }}" } }),
     "shell must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "step-wd-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Bad", "working-directory" => "${{ matrix.wd }}", "run" => "true" }]
+        )
+      }
+    ),
+    "working-directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "step-wd-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Bad", "working-directory" => "${{ inputs.working-directory }}", "run" => "true" }]
+        )
+      }
+    ),
+    "working-directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "step-wd-event-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Bad", "working-directory" => "${{ github.event.pull_request.title }}", "run" => "true" }]
+        )
+      }
+    ),
+    "working-directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "step-wd-array-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Bad", "working-directory" => ["${{ matrix.wd }}"], "run" => "true" }]
+        )
+      }
+    ),
+    "working-directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-defaults-wd-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "defaults" => { "run" => { "working-directory" => "${{ matrix.wd }}" } }
+        )
+      }
+    ),
+    "working-directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "workflow-defaults-wd-unsanctioned-input",
+    valid_template_fixture.merge("defaults" => { "run" => { "working-directory" => "${{ inputs.wd }}" } }),
+    "working-directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "workflow-defaults-wd-format-interpolation",
+    valid_template_fixture.merge("defaults" => { "run" => { "working-directory" => "${{ format('../../{0}', 'x') }}" } }),
+    "working-directory must not interpolate unvalidated ${{ }} expressions"
   ],
   [
     "defaults-run-shell-case-variant",
@@ -1782,6 +1937,24 @@ assert_true(
       )
     ),
     "shell must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-step-wd-matrix-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Bad", "working-directory" => "${{ matrix.wd }}", "run" => "true" }]
+      )
+    ),
+    "working-directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-step-wd-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Bad", "working-directory" => "${{ inputs.wd }}", "run" => "true" }]
+      )
+    ),
+    "working-directory must not interpolate unvalidated ${{ }} expressions"
   ],
   [
     "composite-runs-using-docker",
