@@ -239,6 +239,27 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       errors.concat(case_variant_errors(label, job, JOB_STRUCTURAL_KEYS, "job #{job_id}"))
       errors.concat(defaults_case_variant_errors(label, job, "job #{job_id}"))
       errors.concat(shell_interpolation_errors(label, defaults_run_shell(job), "job #{job_id} defaults.run"))
+      # runs-on selects the execution environment for every step in the job.
+      # The hosted-runner ban in this audit only sees literal label strings, so an
+      # expression-selected runner (`runs-on: ${{ matrix.os }}`,
+      # `${{ inputs.runs-on }}`, or `${{ format('ubuntu-{0}', 'latest') }}`
+      # whose fragments never spell a hosted label contiguously) routes the
+      # job to a GitHub-hosted runner at runtime while this audit sees no
+      # hosted string -- the same environment-selection bypass the literal
+      # ban exists to close, through expression indirection. Literal label
+      # strings/lists stay legitimate (hosted literals are still caught by
+      # the collect_strings scan), and the single sanctioned expression
+      # form used by every shared reusable workflow --
+      # `${{ fromJSON(inputs.runs-on) }}`, whose input default the
+      # per-workflow contracts pin to the self-hosted pool -- stays
+      # legitimate. Every other ${{ }} in runs-on is forbidden.
+      if job.key?("runs-on")
+        runs_on_strings = collect_strings(job["runs-on"])
+        sanctioned_runs_on_re = /\A\$\{\{\s*fromJSON\(inputs\.runs-on\)\s*\}\}\z/
+        if runs_on_strings.any? { |s| s.include?("${{") && !s.strip.match?(sanctioned_runs_on_re) }
+          errors << "#{label}: job #{job_id} runs-on must not interpolate unvalidated ${{ }} expressions except the sanctioned fromJSON(inputs.runs-on) form (expression-selected runners bypass the hosted-runner ban)"
+        end
+      end
       if job["permissions"] != { "contents" => "read" }
         errors << "#{label}: job #{job_id} must declare permissions {contents: read}"
       end
@@ -470,6 +491,22 @@ assert_true(
     "valid #{case_name} must pass audit_workflow_or_template_doc"
   )
 end
+
+# The sanctioned runs-on expression (fromJSON of the runs-on input, whose
+# default the per-workflow contracts pin to the self-hosted pool) is
+# legitimate and must pass; only other runs-on interpolation is banned.
+assert_true(
+  audit_workflow_or_template_doc(
+    "sanctioned-runs-on-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("runs-on" => "${{ fromJSON(inputs.runs-on) }}")
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "sanctioned fromJSON(inputs.runs-on) runs-on must pass audit_workflow_or_template_doc"
+)
 
 # Static top-level env (no expression interpolation) is legitimate and must pass.
 assert_true(
@@ -986,6 +1023,45 @@ assert_true(
     "defaults-run-shell-case-variant",
     valid_template_fixture.merge("defaults" => { "run" => { "Shell" => "${{ inputs.shell }}" } }),
     "must use canonical lowercase"
+  ],
+  [
+    "runs-on-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "strategy" => { "matrix" => { "os" => ["self-hosted"] } },
+          "runs-on" => "${{ matrix.os }}"
+        )
+      }
+    ),
+    "runs-on must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "runs-on-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("runs-on" => "${{ inputs.runs-on }}")
+      }
+    ),
+    "runs-on must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "runs-on-array-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("runs-on" => ["${{ matrix.os }}"])
+      }
+    ),
+    "runs-on must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "runs-on-format-hosted-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("runs-on" => "${{ format('ubuntu-{0}', 'latest') }}")
+      }
+    ),
+    "runs-on must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
