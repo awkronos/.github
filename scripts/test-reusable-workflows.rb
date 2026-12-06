@@ -196,8 +196,10 @@ end
 # `vex:`, `config:`, `output:`, `template:`, `trivy-config:`,
 # `input:`, `tf-vars:`, `trivyignores:`, `ignore-policy:`,
 # `skip-dirs:`, `skip-files:`, `artifact-name:`, `sarif_file:`,
-# `sarif-file:`, `upload:`, `category:`, `checkout_path:`) or a
-# network destination (`registry-url:`, `registry:`, `endpoint:`,
+# `sarif-file:`, `upload:`, `category:`, `checkout_path:`,
+# `body-file:`, `docker-image:`, `target-file:`, `command:`,
+# `args:`) or a network destination (`registry-url:`, `registry:`,
+# `endpoint:`,
 # `source-url:`, `github-api-url:`) are evaluated by
 # the runner before
 # the action process starts, with no chance for a validating run:
@@ -669,7 +671,36 @@ end
 # is unscreened loosening); keys stay matched case-insensitively
 # and the shared function already covers job-level reusable-call
 # with: and composite steps.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path].freeze
+# The file/execution-selection spellings are the same file-read
+# and executed-command holes with different input names. peter-
+# evans/create-or-update-comment's `body-file:` names the file
+# whose contents become the published comment (the `-file`
+# neighbour of the already-gated body_path:/body-path: pair —
+# `body-file: ${{ inputs.notes-file }}` reads a caller-selected
+# runner file, e.g. workspace credential material an earlier step
+# wrote, and publishes it as the comment), and snyk/actions
+# spell the same selection as docker-image:/target-file:/
+# command:/args: (a docker-image the scanner pulls and scans,
+# the prefixed neighbour of the already-gated image:/image-ref:;
+# a target-file manifest the scanner reads, one input name over
+# from the already-gated file:/input:; a command subcommand that
+# decides which scanner entry point executes and which findings
+# ever run; and args: CLI fragments the action splices into that
+# command, the generic twin of the already-gated build-args:/
+# leanchecker-args: spellings — the with:-level twin of the
+# already-banned Docker step args:/entrypoint: override).
+# All five passed this audit with zero errors while the runner
+# read caller-selected files, scanned a caller-chosen image,
+# executed a caller-selected scanner subcommand with caller-
+# spliced arguments and published caller-selected file contents
+# on the shared self-hosted pool. All five now hold to the same
+# sanctioned set (static selections and the sanctioned
+# workspace/runner-temp compositions stay legitimate); keys stay
+# matched case-insensitively, the hyphen/underscore twins
+# (body_file, docker_image, target_file) are derived mechanically,
+# and the shared function already covers job-level reusable-call
+# with: and composite steps.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -7025,6 +7056,278 @@ end
   assert_true(
     errs.any? { |e| e.include?(expected_msg) },
     "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+# Self-test the file/command-selection with: inputs (body-file,
+# docker-image, target-file, command, args): each names a file the
+# action reads (or the image/command/arguments it executes) -- the
+# same file/execution selection one input name over from the
+# already-gated body_path/body-path, image/image-ref and
+# build-args/leanchecker-args spellings -- but none of them was in the
+# destination list, so each template below passed with zero errors.
+# Prove each is flagged (step, job-level reusable-call and composite
+# shapes, case variants and separator twins), and that static and
+# sanctioned-composition values stay green.
+[
+  [
+    "comment-body-file-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Comment", "uses" => "peter-evans/create-or-update-comment@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "body-file" => "${{ inputs.notes-file }}" } }]
+        )
+      }
+    ),
+    "with: body-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "comment-body-file-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Comment", "uses" => "peter-evans/create-or-update-comment@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "body_file" => "${{ inputs.notes-file }}" } }]
+        )
+      }
+    ),
+    "with: body_file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "comment-body-file-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Comment", "uses" => "peter-evans/create-or-update-comment@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "BODY-FILE" => "${{ inputs.notes-file }}" } }]
+        )
+      }
+    ),
+    "with: body-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "snyk-docker-image-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "docker-image" => "${{ inputs.image }}" } }]
+        )
+      }
+    ),
+    "with: docker-image must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "snyk-docker-image-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "docker_image" => "${{ inputs.image }}" } }]
+        )
+      }
+    ),
+    "with: docker_image must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "snyk-target-file-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "target-file" => "${{ inputs.manifest }}" } }]
+        )
+      }
+    ),
+    "with: target-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "snyk-target-file-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "target_file" => "${{ inputs.manifest }}" } }]
+        )
+      }
+    ),
+    "with: target_file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "snyk-command-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "command" => "${{ inputs.subcommand }}" } }]
+        )
+      }
+    ),
+    "with: command must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "snyk-command-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "Command" => "${{ inputs.subcommand }}" } }]
+        )
+      }
+    ),
+    "with: command must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "snyk-args-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "args" => "${{ inputs.flags }}" } }]
+        )
+      }
+    ),
+    "with: args must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "snyk-args-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "ARGS" => "${{ inputs.flags }}" } }]
+        )
+      }
+    ),
+    "with: args must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-body-file-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "body-file" => "${{ inputs.notes-file }}" } }
+      }
+    ),
+    "with: body-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-docker-image-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "docker-image" => "${{ inputs.image }}" } }
+      }
+    ),
+    "with: docker-image must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-command-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "command" => "${{ inputs.subcommand }}" } }
+      }
+    ),
+    "with: command must not interpolate unvalidated ${{ }} expressions"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+[
+  [
+    "composite-body-file-interpolated",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Comment", "uses" => "peter-evans/create-or-update-comment@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "body-file" => "${{ inputs.notes-file }}" } }] } },
+    "with: body-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-docker-image-interpolated",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "docker-image" => "${{ inputs.image }}" } }] } },
+    "with: docker-image must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-target-file-interpolated",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "target-file" => "${{ inputs.manifest }}" } }] } },
+    "with: target-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-command-interpolated",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "command" => "${{ inputs.subcommand }}" } }] } },
+    "with: command must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-args-interpolated",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "args" => "${{ inputs.flags }}" } }] } },
+    "with: args must not interpolate unvalidated ${{ }} expressions"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_composite_action_doc(case_name, bad_doc)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+# Static and sanctioned-composition values of the new keys stay
+# legitimate (the gate holds the interpolated selection, not the
+# input name's presence).
+[
+  [
+    "static-body-file-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Comment", "uses" => "peter-evans/create-or-update-comment@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "body-file" => "docs/notes.md" } }]
+        )
+      }
+    )
+  ],
+  [
+    "sanctioned-runner-temp-body-file-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Comment", "uses" => "peter-evans/create-or-update-comment@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "body-file" => "${{ runner.temp }}/notes.md" } }]
+        )
+      }
+    )
+  ],
+  [
+    "static-docker-image-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "docker-image" => "alpine:3.20" } }]
+        )
+      }
+    )
+  ],
+  [
+    "static-target-file-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "target-file" => "package.json" } }]
+        )
+      }
+    )
+  ],
+  [
+    "static-command-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "command" => "test" } }]
+        )
+      }
+    )
+  ],
+  [
+    "static-args-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "args" => "--file=package.json" } }]
+        )
+      }
+    )
+  ]
+].each do |case_name, ok_doc|
+  assert_true(
+    audit_workflow_or_template_doc(case_name, ok_doc, require_workflow_call: false).empty?,
+    "validator self-test #{case_name} must pass audit_workflow_or_template_doc"
   )
 end
 
