@@ -630,11 +630,22 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       # Job-level reusable-workflow calls (job.uses) execute remote code with
       # the caller's token, so they are held to the same 40-hex SHA pin as
       # step-level actions; local ./ calls run in-repo code and need no ref.
+      # Job-level reusable-workflow calls (job.uses) execute remote code with
+      # the caller's token, so they are held to the same 40-hex SHA pin as
+      # step-level actions; local ./ calls run in-repo code and need no ref.
+      # The job's `with:` inputs are likewise evaluated by the runner before
+      # the called workflow's first run script can screen them, so they share
+      # the step-level destination gate: a destination-shaped input (the
+      # shared reusables all wire `working-directory` to
+      # defaults.run.working-directory by design) selected by caller/matrix
+      # expression reintroduces the same traversal/redirect hole one level
+      # up, bypassing the destination gate that only inspects step `with:`.
       if job.key?("uses")
         job_uses = job["uses"].to_s
         unless job_uses.start_with?(LOCAL_USES_PREFIX) || job_uses.match?(PINNED_REUSABLE_RE)
           errors << "#{label}: job #{job_id} must pin uses to 40-hex SHA, got #{job_uses.inspect}"
         end
+        errors.concat(action_with_destination_errors(label, job["with"], "job #{job_id}"))
       end
       job_env = job["env"]
       if job_env.is_a?(Hash) && job_env.values.any? { |v| v.to_s.include?("${{") }
@@ -1361,6 +1372,32 @@ assert_true(
       require_workflow_call: false
     ).empty?,
     "sanctioned action with: destination #{case_name} must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Static and sanctioned-expression job-level with: destination values are
+# legitimate and must pass: a template forwarding its own sanctioned
+# inputs.working-directory to a pinned reusable (whose input default the
+# callee contracts pin to ".", same as defaults.run working-directory), a
+# static destination, and non-destination job-with wiring (versions,
+# cache-dependency-path) stay legitimate.
+[
+  ["job-with-static-destination", { "working-directory" => "vendor" }],
+  ["job-with-sanctioned-working-directory", { "working-directory" => "${{ inputs.working-directory }}" }],
+  ["job-with-runner-temp-destination", { "path" => "${{ runner.temp }}/cache" }],
+  ["job-with-nondestination-wiring", { "node-version" => "${{ inputs.node-version }}", "cache-dependency-path" => "${{ inputs.cache-dependency-path }}" }]
+].each do |case_name, job_with_inputs|
+  assert_true(
+    audit_workflow_or_template_doc(
+      case_name,
+      valid_template_fixture.merge(
+        "jobs" => {
+          "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => job_with_inputs }
+        }
+      ),
+      require_workflow_call: false
+    ).empty?,
+    "sanctioned job with: wiring #{case_name} must pass audit_workflow_or_template_doc"
   )
 end
 
@@ -2522,6 +2559,33 @@ assert_true(
         "verify" => valid_template_fixture.dig("jobs", "verify").merge(
           "steps" => [{ "name" => "Setup Node.js", "uses" => "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", "with" => { "Registry-URL" => "${{ inputs.r }}" } }]
         )
+      }
+    ),
+    "with: registry-url must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-working-directory-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "working-directory" => "${{ inputs.wd }}" } }
+      }
+    ),
+    "with: working-directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-path-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "path" => "${{ matrix.dest }}" } }
+      }
+    ),
+    "with: path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-registry-url-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "Registry-URL" => "${{ inputs.registry }}" } }
       }
     ),
     "with: registry-url must not interpolate unvalidated ${{ }} expressions"
