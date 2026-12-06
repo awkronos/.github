@@ -3,7 +3,7 @@ require "open3"
 require "tmpdir"
 require "yaml"
 
-TOOLCHAIN = "leanprover/lean4:v4.35.0-rc4"
+PREFERRED_TOOLCHAIN = ENV["LEAN_TEST_TOOLCHAIN"]
 ACTION = File.expand_path("../.github/actions/hosted-lean-build/action.yml", __dir__)
 EXPECTED_LEAN_ACTION_INPUTS = {
   "auto-config" => "true",
@@ -115,10 +115,25 @@ Dir.mktmpdir("lean-action-iso-") do |dir|
 end
 
 # 2. Behavioral test of Step 3: real Lake build, axiom log capture, ambient git/cache env scrubbing, and pipefail mutation check.
-toolchains, status = Open3.capture2e("elan", "toolchain", "list")
+toolchains_out, status = Open3.capture2e("elan", "toolchain", "list")
+assert_true(status.success?, "elan toolchain list failed: #{toolchains_out}")
+installed_lean4 = toolchains_out.lines.map { |line| line.split.first }.compact.select { |tc| tc.start_with?("leanprover/lean4:") }
+default_lean4 = toolchains_out.lines.find { |line| line.include?("(default)") }&.split&.first
+toolchain =
+  if PREFERRED_TOOLCHAIN && !PREFERRED_TOOLCHAIN.empty?
+    assert_true(
+      installed_lean4.include?(PREFERRED_TOOLCHAIN),
+      "requested LEAN_TEST_TOOLCHAIN=#{PREFERRED_TOOLCHAIN} is not installed (installed: #{installed_lean4.inspect})"
+    )
+    PREFERRED_TOOLCHAIN
+  elsif default_lean4&.start_with?("leanprover/lean4:")
+    default_lean4
+  else
+    installed_lean4.max
+  end
 assert_true(
-  status.success? && toolchains.lines.any? { |line| line.split.first == TOOLCHAIN },
-  "the local runner must already have #{TOOLCHAIN} installed"
+  !toolchain.nil? && !toolchain.empty?,
+  "the local runner must already have a leanprover/lean4:* toolchain installed (got: #{toolchains_out.inspect})"
 )
 
 elan_home = ENV["ELAN_HOME"] || File.expand_path("~/.elan")
@@ -140,7 +155,7 @@ Dir.mktmpdir("lean-build-check-") do |outer|
   Dir.mkdir(fake_home)
   Dir.mkdir(runner_temp)
 
-  File.write(File.join(workspace, "lean-toolchain"), "#{TOOLCHAIN}\n")
+  File.write(File.join(workspace, "lean-toolchain"), "#{toolchain}\n")
   File.write(File.join(workspace, "lakefile.toml"), <<~TOML)
     name = "fixture"
     defaultTargets = ["Fixture"]
@@ -188,7 +203,7 @@ Dir.mktmpdir("lean-build-check-") do |outer|
   assert_true(!File.exist?(untrusted_marker), "workspace .claude/hooks/lean-build-lock.sh must never be executed")
   assert_true(Dir.children(fake_home).empty?, "Lean build must not pollute isolated $HOME, got #{Dir.children(fake_home).inspect}")
 
-  # Explicit valid target via LAKE_TARGETS env indirection.
+  # Explicit valid target, whitespace-only targets (macOS bash 3.2 empty-array safety), and multiline targets via LAKE_TARGETS env indirection.
   output_tgt, result_tgt = Open3.capture2e(
     base_env.merge("LAKE_TARGETS" => "Fixture"),
     *command,
@@ -197,12 +212,21 @@ Dir.mktmpdir("lean-build-check-") do |outer|
   )
   assert_true(result_tgt.success?, "explicit LAKE_TARGETS=Fixture must succeed: #{output_tgt}")
 
-  # Invalid/injected inputs must fail closed with exit code 2 before invoking lake.
+  output_ws_tgt, result_ws_tgt = Open3.capture2e(
+    base_env.merge("LAKE_TARGETS" => "   \n  "),
+    *command,
+    stdin_data: build_script,
+    chdir: workspace
+  )
+  assert_true(result_ws_tgt.success?, "whitespace-only LAKE_TARGETS must fall back to defaultTargets without unbound-array crash: #{output_ws_tgt}")
+
+  # Invalid/injected inputs (including line 2 of multiline LAKE_TARGETS) must fail closed with exit code 2 before invoking lake.
   [
     { "LOCK_TIMEOUT_SECONDS" => "10; echo pwned" },
     { "LOCK_TIMEOUT_SECONDS" => "-1" },
     { "LAKE_TARGETS" => "--help" },
     { "LAKE_TARGETS" => "Fixture; touch #{untrusted_marker}" },
+    { "LAKE_TARGETS" => "Fixture\n--help" },
     { "LAKE_TARGETS" => "../escape" },
     { "LEAN_BUILD_LOCK_SH" => File.join(outer, "missing-lock.sh") }
   ].each do |bad_overrides|
@@ -258,13 +282,34 @@ Dir.mktmpdir("lean-lock-hygiene-") do |outer|
             open_fds.append(fd)
         except OSError:
             pass
-    t0 = time.monotonic()
-    time.sleep(float(os.environ.get("STUB_LAKE_SLEEP", "0.05")))
-    t1 = time.monotonic()
+    def clock_now():
+        if hasattr(time, "clock_gettime") and hasattr(time, "CLOCK_MONOTONIC"):
+            return time.clock_gettime(time.CLOCK_MONOTONIC)
+        return time.time()
+
+    active_sentinel = os.environ.get("LOCK_ACTIVE_SENTINEL", "")
+    overlap_detected = False
+    if active_sentinel:
+        try:
+            sfd = os.open(active_sentinel, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(sfd)
+        except FileExistsError:
+            overlap_detected = True
+    try:
+        t0 = clock_now()
+        time.sleep(float(os.environ.get("STUB_LAKE_SLEEP", "0.05")))
+        t1 = clock_now()
+    finally:
+        if active_sentinel and not overlap_detected:
+            try:
+                os.unlink(active_sentinel)
+            except FileNotFoundError:
+                pass
     rec = {
         "argv": sys.argv[1:],
         "t0": t0,
         "t1": t1,
+        "overlap_detected": overlap_detected,
         "open_fds": open_fds,
         "tmpdir": os.environ.get("TMPDIR", ""),
         "xdg_cache_home": os.environ.get("XDG_CACHE_HOME", ""),
@@ -290,6 +335,9 @@ Dir.mktmpdir("lean-lock-hygiene-") do |outer|
     if os.environ.get("SIMULATE_CAP_REFUSED") == "1":
         sys.stderr.write("capacity gate declined build\\n")
         sys.exit(76)
+    if os.environ.get("SIMULATE_TRANSPORT_UNREACHABLE") == "1":
+        sys.stderr.write("runner lock transport unreachable\\n")
+        sys.exit(77)
 
     fh = open(os.environ["LOCK_FILE_PATH"], "a+", encoding="utf-8")
     deadline = time.monotonic() + timeout_s
@@ -384,7 +432,7 @@ Dir.mktmpdir("lean-lock-hygiene-") do |outer|
     assert_true(st_0.success?, "LOCK_TIMEOUT_SECONDS=0 must bypass lock wrapper: #{out_0}")
   end
 
-  # 3d. Capacity refusal -> exact exit code 76 (CAP_REFUSED).
+  # 3d. Capacity refusal -> exact exit code 76 (CAP_REFUSED), transport unreachable -> exact exit code 77.
   out_76, st_76 = Open3.capture2e(
     env.merge("SIMULATE_CAP_REFUSED" => "1"),
     "bash", "--noprofile", "--norc", "-e",
@@ -396,13 +444,44 @@ Dir.mktmpdir("lean-lock-hygiene-") do |outer|
     "capacity gate refusal must propagate exit code 76, got status=#{st_76.exitstatus} out=#{out_76.inspect}"
   )
 
+  out_77, st_77 = Open3.capture2e(
+    env.merge("SIMULATE_TRANSPORT_UNREACHABLE" => "1"),
+    "bash", "--noprofile", "--norc", "-e",
+    stdin_data: build_script,
+    chdir: workspace
+  )
+  assert_true(
+    st_77.exitstatus == 77 && out_77.include?("rc=77"),
+    "lock transport failure must propagate exit code 77, got status=#{st_77.exitstatus} out=#{out_77.inspect}"
+  )
+
+  # 3d2. Multiline LAKE_TARGETS passes all targets across lines to lake build.
+  File.write(events_file, "")
+  out_ml, st_ml = Open3.capture2e(
+    env.merge("LAKE_TARGETS" => "TargetA TargetB\n  TargetC  \n"),
+    "bash", "--noprofile", "--norc", "-e",
+    stdin_data: build_script,
+    chdir: workspace
+  )
+  assert_true(st_ml.success?, "multiline LAKE_TARGETS must succeed: #{out_ml}")
+  ml_rec = JSON.parse(File.read(events_file).lines.first)
+  assert_true(
+    ml_rec["argv"] == %w[build TargetA TargetB TargetC],
+    "multiline LAKE_TARGETS must forward every target token across lines, got #{ml_rec["argv"].inspect}"
+  )
+
   # 3e. Two concurrent invocations serialize without overlapping critical sections.
   ws_a = File.join(outer, "ws-a")
   ws_b = File.join(outer, "ws-b")
+  active_sentinel = File.join(outer, "active.sentinel")
   Dir.mkdir(ws_a)
   Dir.mkdir(ws_b)
   File.write(events_file, "")
-  par_env = env.merge("STUB_LAKE_SLEEP" => "0.25", "LOCK_TIMEOUT_SECONDS" => "10")
+  par_env = env.merge(
+    "STUB_LAKE_SLEEP" => "0.25",
+    "LOCK_TIMEOUT_SECONDS" => "10",
+    "LOCK_ACTIVE_SENTINEL" => active_sentinel
+  )
   threads = [ws_a, ws_b].map do |ws|
     Thread.new do
       Open3.capture2e(par_env, "bash", "--noprofile", "--norc", "-e", stdin_data: build_script, chdir: ws)
@@ -415,7 +494,7 @@ Dir.mktmpdir("lean-lock-hygiene-") do |outer|
   spans = File.read(events_file).lines.map { |l| JSON.parse(l) }.sort_by { |r| r.fetch("t0") }
   assert_true(spans.size == 2, "expected 2 recorded builds, got #{spans.size}")
   assert_true(
-    spans[1].fetch("t0") >= spans[0].fetch("t1") - 0.005,
+    spans.none? { |r| r["overlap_detected"] } && spans[1].fetch("t0") >= spans[0].fetch("t1") - 0.005,
     "concurrent builds must serialize under lean-build-lock.sh without overlap, got #{spans.inspect}"
   )
 end

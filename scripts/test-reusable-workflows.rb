@@ -408,6 +408,15 @@ all_workflow_files.each do |name|
       "git", "config", "--global", "--get", "user.name"
     )
     assert_true(st2.success? && git_name.strip == "Awkronos CI", "#{name}: GIT_CONFIG_GLOBAL must resolve user.name, got #{git_name.inspect}")
+
+    # Missing or empty RUNNER_TEMP must fail closed instead of targeting root paths.
+    _out_empty_rt, st_empty_rt = Open3.capture2e(
+      { "HOME" => fake_home, "RUNNER_TEMP" => "", "GITHUB_ENV" => github_env },
+      "bash", "--noprofile", "--norc", "-e",
+      stdin_data: iso_run,
+      chdir: dir
+    )
+    assert_true(!st_empty_rt.success?, "#{name}: isolation step must fail closed when RUNNER_TEMP is empty")
   end
 end
 
@@ -428,8 +437,11 @@ end
     "#{wf_name}: checkout step must wire fetch-depth to inputs.fetch-depth"
   )
   assert_true(
-    job.dig("env", "PYTHONDONTWRITEBYTECODE") == "1",
-    "#{wf_name}: job #{job_id} must set PYTHONDONTWRITEBYTECODE=1"
+    job.dig("env", "PYTHONDONTWRITEBYTECODE") == "1" &&
+      job.dig("env", "PYTHONNOUSERSITE") == "1" &&
+      job.dig("env", "PIP_USER") == "0" &&
+      job.dig("env", "UV_SYSTEM_PYTHON") == "false",
+    "#{wf_name}: job #{job_id} must set PYTHONDONTWRITEBYTECODE=1, PYTHONNOUSERSITE=1, PIP_USER=0, and UV_SYSTEM_PYTHON=false"
   )
 
   iso_step = steps.find { |s| s["name"].to_s.include?("hermetic git identity") }
@@ -472,7 +484,8 @@ end
     "#{wf_name}: Python provisioning must export both VIRTUAL_ENV and UV_PROJECT_ENVIRONMENT to RUNNER_TEMP venv"
   )
 
-  # Behavioral check: malicious/flag-injected PYTHON_VERSION must be rejected before invoking uv.
+  # Behavioral check: malicious/flag-injected PYTHON_VERSION and empty RUNNER_TEMP must fail closed before invoking uv;
+  # ambient VIRTUAL_ENV/PYTHONPATH/UV_SYSTEM_PYTHON must be scrubbed and uv must pass --no-project --system.
   Dir.mktmpdir("py-ver-val-#{wf_name}-") do |dir|
     marker = File.join(dir, "uv-ran")
     fake_bin = File.join(dir, "bin")
@@ -489,6 +502,82 @@ end
       assert_true(!st.success?, "#{wf_name}: invalid PYTHON_VERSION #{bad_ver.inspect} must fail closed")
       assert_true(!File.exist?(marker), "#{wf_name}: uv must not execute when PYTHON_VERSION is invalid")
     end
+
+    _o_rt, st_rt = Open3.capture2e(
+      { "PYTHON_VERSION" => "3.13", "RUNNER_TEMP" => "", "PATH" => "#{fake_bin}:#{ENV.fetch("PATH", "")}" },
+      "bash", "--noprofile", "--norc", "-e",
+      stdin_data: prov_step.fetch("run"),
+      chdir: dir
+    )
+    assert_true(!st_rt.success?, "#{wf_name}: empty RUNNER_TEMP must fail closed in Python provisioning")
+    assert_true(!File.exist?(marker), "#{wf_name}: uv must not execute when RUNNER_TEMP is empty")
+
+    uv_log = File.join(dir, "uv-calls.jsonl")
+    gh_path = File.join(dir, "github.path")
+    gh_env = File.join(dir, "github.env")
+    File.write(uv_log, "")
+    File.write(gh_path, "")
+    File.write(gh_env, "")
+    File.write(File.join(fake_bin, "uv"), <<~SH)
+      #!/usr/bin/env bash
+      set -euo pipefail
+      python3 - "$@" <<'PY'
+      import json, os, pathlib, sys
+      argv = sys.argv[1:]
+      rec = {
+          "argv": argv,
+          "virtual_env": os.environ.get("VIRTUAL_ENV"),
+          "pythonpath": os.environ.get("PYTHONPATH"),
+          "pythonhome": os.environ.get("PYTHONHOME"),
+          "uv_system_python": os.environ.get("UV_SYSTEM_PYTHON"),
+      }
+      with open(os.environ["UV_LOG_FILE"], "a", encoding="utf-8") as fh:
+          fh.write(json.dumps(rec) + "\\n")
+      if len(argv) >= 3 and argv[0] == "venv":
+          venv_dir = pathlib.Path(argv[2] if argv[1] == "--no-project" else argv[1])
+          bin_dir = venv_dir / "bin"
+          bin_dir.mkdir(parents=True, exist_ok=True)
+          py = bin_dir / "python"
+          py.write_text("#!/usr/bin/env bash\\necho 'Python 3.13.0'\\n", encoding="utf-8")
+          py.chmod(0o755)
+      PY
+    SH
+    File.chmod(0o755, File.join(fake_bin, "uv"))
+
+    out_prov, st_prov = Open3.capture2e(
+      {
+        "PYTHON_VERSION" => "3.13",
+        "RUNNER_TEMP" => dir,
+        "GITHUB_PATH" => gh_path,
+        "GITHUB_ENV" => gh_env,
+        "UV_LOG_FILE" => uv_log,
+        "VIRTUAL_ENV" => "/poisoned/ambient-venv",
+        "PYTHONPATH" => "/poisoned/pythonpath",
+        "PYTHONHOME" => "/poisoned/pythonhome",
+        "UV_SYSTEM_PYTHON" => "1",
+        "PATH" => "#{fake_bin}:#{ENV.fetch("PATH", "")}"
+      },
+      "bash", "--noprofile", "--norc", "-e",
+      stdin_data: prov_step.fetch("run"),
+      chdir: dir
+    )
+    assert_true(st_prov.success?, "#{wf_name}: Python provisioning with scrubbed ambient env must succeed: #{out_prov}")
+    calls = File.read(uv_log).lines.map { |l| JSON.parse(l) }
+    assert_true(calls.size == 2, "#{wf_name}: expected uv python find + uv venv calls, got #{calls.inspect}")
+    calls.each do |c|
+      assert_true(
+        c["virtual_env"].nil? && c["pythonpath"].nil? && c["pythonhome"].nil? && c["uv_system_python"].nil?,
+        "#{wf_name}: ambient Python/uv env must be scrubbed before uv call, got #{c.inspect}"
+      )
+    end
+    assert_true(
+      calls[0]["argv"] == ["python", "find", "--no-project", "--system", "--", "3.13"],
+      "#{wf_name}: uv python find must pass --no-project --system -- $PYTHON_VERSION, got #{calls[0]["argv"].inspect}"
+    )
+    assert_true(
+      calls[1]["argv"].include?("--no-project") && calls[1]["argv"].include?("--seed"),
+      "#{wf_name}: uv venv must pass --no-project and --seed, got #{calls[1]["argv"].inspect}"
+    )
   end
 end
 
@@ -581,31 +670,134 @@ end
 
 if system("command -v uv >/dev/null 2>&1")
   Dir.mktmpdir("py-uv-install-check-") do |dir|
-    ws = File.join(dir, "ws")
     rt = File.join(dir, "rt")
     venv = File.join(rt, "python-ci-venv")
-    Dir.mkdir(ws)
     Dir.mkdir(rt)
-    _o, s_venv = Open3.capture2e("uv", "venv", venv, "--python", "3.13")
-    if s_venv.success?
-      File.write(
-        File.join(ws, "pyproject.toml"),
-        "[project]\nname = \"fixture\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = []\n\n[tool.uv]\npackage = false\n"
-      )
-      lock_out, s_lock = Open3.capture2e("uv", "lock", "--offline", chdir: ws)
-      assert_true(s_lock.success?, "uv lock --offline failed on empty fixture: #{lock_out}")
+    _f_out, s_find = Open3.capture2e("uv", "python", "find", "--no-project", "--system", "--", "3.13")
+    if s_find.success?
+      o_venv, s_venv = Open3.capture2e("uv", "venv", "--no-project", venv, "--python", "3.13", "--seed")
+      assert_true(s_venv.success?, "uv venv --no-project --seed failed with Python 3.13 available: #{o_venv}")
 
-      env = ENV.to_h.merge(
+      base_uv_env = ENV.to_h.merge(
         "VIRTUAL_ENV" => venv,
         "UV_PROJECT_ENVIRONMENT" => venv,
         "UV_CACHE_DIR" => File.join(rt, "uv-cache"),
+        "UV_SYSTEM_PYTHON" => "false",
+        "PIP_USER" => "0",
+        "PYTHONNOUSERSITE" => "1",
         "PATH" => "#{venv}/bin:#{ENV.fetch("PATH", "")}"
       )
-      out, st = Open3.capture2e(env, "bash", "--noprofile", "--norc", "-ec", install_default, chdir: ws)
-      assert_true(st.success?, "default install-command failed on uv.lock project: #{out}")
-      assert_true(!File.exist?(File.join(ws, ".venv")), "uv.lock install branch must target UV_PROJECT_ENVIRONMENT, not workspace .venv")
+
+      [
+        [
+          "no-dev-extra",
+          "[project]\nname = \"fixture\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = []\n\n[tool.uv]\npackage = false\n"
+        ],
+        [
+          "dependency-groups-dev",
+          "[project]\nname = \"fixture\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = []\n\n[dependency-groups]\ndev = []\n\n[tool.uv]\npackage = false\n"
+        ],
+        [
+          "optional-dependencies-dev",
+          "[project]\nname = \"fixture\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = []\n\n[project.optional-dependencies]\ndev = []\n\n[tool.uv]\npackage = false\n"
+        ]
+      ].each do |label, pyproject_toml|
+        ws = File.join(dir, "ws-#{label}")
+        Dir.mkdir(ws)
+        File.write(File.join(ws, "pyproject.toml"), pyproject_toml)
+        lock_out, s_lock = Open3.capture2e(base_uv_env, "uv", "lock", "--offline", chdir: ws)
+        assert_true(s_lock.success?, "uv lock --offline failed on #{label} fixture: #{lock_out}")
+
+        out, st = Open3.capture2e(base_uv_env, "bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", install_default, chdir: ws)
+        assert_true(st.success?, "default install-command failed on uv.lock #{label} project: #{out}")
+        assert_true(!File.exist?(File.join(ws, ".venv")), "uv.lock install branch (#{label}) must target UV_PROJECT_ENVIRONMENT, not workspace .venv")
+      end
     end
   end
+end
+
+# Behavioral check of default install-command dispatch (uv.lock + pip pyproject.toml) with stubbed uv/pip:
+# must pass --extra dev / .[dev] ONLY when [project.optional-dependencies].dev is defined, and fail closed on error.
+Dir.mktmpdir("py-install-dispatch-") do |dir|
+  fake_bin = File.join(dir, "bin")
+  log_file = File.join(dir, "calls.log")
+  Dir.mkdir(fake_bin)
+
+  File.symlink(`command -v python3`.strip, File.join(fake_bin, "python"))
+  File.write(File.join(fake_bin, "uv"), <<~SH)
+    #!/usr/bin/env bash
+    echo "uv $*" >> "$DISPATCH_LOG"
+    if [[ "${FAIL_UV:-0}" == "1" ]]; then
+      exit 42
+    fi
+  SH
+  File.chmod(0o755, File.join(fake_bin, "uv"))
+
+  File.write(File.join(fake_bin, "pip"), <<~SH)
+    #!/usr/bin/env bash
+    echo "pip $*" >> "$DISPATCH_LOG"
+    if [[ "${FAIL_PIP:-0}" == "1" ]]; then
+      exit 43
+    fi
+  SH
+  File.chmod(0o755, File.join(fake_bin, "pip"))
+
+  # Stub python to intercept `-m pip install --upgrade pip` while delegating `-c ...` to real python3.
+  File.delete(File.join(fake_bin, "python"))
+  real_py = `command -v python3`.strip
+  File.write(File.join(fake_bin, "python"), <<~SH)
+    #!/usr/bin/env bash
+    if [[ "${1:-}" == "-m" && "${2:-}" == "pip" ]]; then
+      echo "python-pip $*" >> "$DISPATCH_LOG"
+      exit 0
+    fi
+    exec "#{real_py}" "$@"
+  SH
+  File.chmod(0o755, File.join(fake_bin, "python"))
+
+  dispatch_env = { "PATH" => "#{fake_bin}:#{ENV.fetch("PATH", "")}", "DISPATCH_LOG" => log_file }
+
+  # uv.lock with [project.optional-dependencies].dev -> `uv sync --frozen --extra dev` (and fails closed if uv exits non-zero).
+  ws_opt = File.join(dir, "uv-opt")
+  Dir.mkdir(ws_opt)
+  File.write(File.join(ws_opt, "uv.lock"), "version = 1\n")
+  File.write(File.join(ws_opt, "pyproject.toml"), "[project]\nname = \"x\"\n[project.optional-dependencies]\ndev = [\"pytest\"]\n")
+  File.write(log_file, "")
+  out, st = Open3.capture2e(dispatch_env, "bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", install_default, chdir: ws_opt)
+  assert_true(st.success? && File.read(log_file).lines.map(&:strip) == ["uv sync --frozen --extra dev"], "expected uv sync --frozen --extra dev, got #{File.read(log_file).inspect} (#{out})")
+
+  File.write(log_file, "")
+  _o_fail, st_fail = Open3.capture2e(dispatch_env.merge("FAIL_UV" => "1"), "bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", install_default, chdir: ws_opt)
+  assert_true(st_fail.exitstatus == 42 && File.read(log_file).lines.size == 1, "uv sync --extra dev failure must fail closed without retrying without --extra dev")
+
+  # uv.lock with [dependency-groups].dev only -> `uv sync --frozen`.
+  ws_grp = File.join(dir, "uv-grp")
+  Dir.mkdir(ws_grp)
+  File.write(File.join(ws_grp, "uv.lock"), "version = 1\n")
+  File.write(File.join(ws_grp, "pyproject.toml"), "[project]\nname = \"x\"\n[dependency-groups]\ndev = [\"pytest\"]\n")
+  File.write(log_file, "")
+  out, st = Open3.capture2e(dispatch_env, "bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", install_default, chdir: ws_grp)
+  assert_true(st.success? && File.read(log_file).lines.map(&:strip) == ["uv sync --frozen"], "expected uv sync --frozen for dependency-groups-only project, got #{File.read(log_file).inspect} (#{out})")
+
+  # pip pyproject.toml with [project.optional-dependencies].dev -> `pip install -e .[dev]` (and fails closed if pip fails).
+  ws_pip_dev = File.join(dir, "pip-dev")
+  Dir.mkdir(ws_pip_dev)
+  File.write(File.join(ws_pip_dev, "pyproject.toml"), "[project]\nname = \"x\"\n[project.optional-dependencies]\ndev = [\"pytest\"]\n")
+  File.write(log_file, "")
+  out, st = Open3.capture2e(dispatch_env, "bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", install_default, chdir: ws_pip_dev)
+  assert_true(st.success? && File.read(log_file).lines.map(&:strip).last == "pip install -e .[dev]", "expected pip install -e .[dev], got #{File.read(log_file).inspect} (#{out})")
+
+  File.write(log_file, "")
+  _o_pfail, st_pfail = Open3.capture2e(dispatch_env.merge("FAIL_PIP" => "1"), "bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", install_default, chdir: ws_pip_dev)
+  assert_true(st_pfail.exitstatus == 43 && File.read(log_file).lines.count { |l| l.start_with?("pip ") } == 1, "pip install -e .[dev] failure must fail closed instead of dropping dev deps")
+
+  # pip pyproject.toml without dev extra -> `pip install -e .`.
+  ws_pip_base = File.join(dir, "pip-base")
+  Dir.mkdir(ws_pip_base)
+  File.write(File.join(ws_pip_base, "pyproject.toml"), "[project]\nname = \"x\"\n")
+  File.write(log_file, "")
+  out, st = Open3.capture2e(dispatch_env, "bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", install_default, chdir: ws_pip_base)
+  assert_true(st.success? && File.read(log_file).lines.map(&:strip).last == "pip install -e .", "expected pip install -e ., got #{File.read(log_file).inspect} (#{out})")
 end
 
 cache_key_step = python_steps.find { |s| s["id"] == "python-cache-key" }
@@ -867,7 +1059,10 @@ Dir.mktmpdir("release-boundary-check-") do |outer|
   assert_true(st.success? && out.include?("passed across 2 file(s)"), "clean docs must pass: #{out}")
 
   out, st = Open3.capture2e(base_env.merge("SCAN_PATHS" => "."), "bash", "--noprofile", "--norc", "-e", stdin_data: rb_script, chdir: dir)
-  assert_true(st.success?, "scanning '.' must skip .git, node_modules, .venv, __pycache__, .lake, and target: #{out}")
+  assert_true(st.success? && out.include?("passed across 2 file(s)"), "scanning '.' must skip .git, node_modules, .venv, __pycache__, .lake, and target: #{out}")
+
+  out, st = Open3.capture2e(base_env.merge("SCAN_PATHS" => "README.md . docs docs/guide.md"), "bash", "--noprofile", "--norc", "-e", stdin_data: rb_script, chdir: dir)
+  assert_true(st.success? && out.include?("passed across 2 file(s)"), "overlapping SCAN_PATHS must deduplicate files: #{out}")
 
   out, st = Open3.capture2e(base_env.merge("SCAN_PATHS" => "./README.md ./docs"), "bash", "--noprofile", "--norc", "-e", stdin_data: rb_script, chdir: dir)
   assert_true(st.success? && out.include?("passed across 2 file(s)"), "leading ./ scan paths must pass: #{out}")

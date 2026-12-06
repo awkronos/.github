@@ -25,7 +25,7 @@ on:
       install-command:
         description: Dependency installation command
         type: string
-        default: "if [ -f uv.lock ]; then uv sync --frozen --extra dev; else python -m pip install --upgrade pip && if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; elif [ -f pyproject.toml ]; then pip install -e '.[dev]' || pip install -e .; elif [ -f requirements.txt ]; then pip install -r requirements.txt; fi; fi"
+        default: "if [ -f uv.lock ]; then if python -c 'import importlib, pathlib, sys; t = importlib.import_module(\"tomllib\" if sys.version_info >= (3, 11) else \"pip._vendor.tomli\"); p = pathlib.Path(\"pyproject.toml\"); d = t.loads(p.read_text(encoding=\"utf-8\")) if p.is_file() else {}; proj = d.get(\"project\") if isinstance(d.get(\"project\"), dict) else {}; opt = proj.get(\"optional-dependencies\") if isinstance(proj.get(\"optional-dependencies\"), dict) else {}; sys.exit(0 if any(isinstance(k, str) and k.lower() == \"dev\" for k in opt) else 1)'; then uv sync --frozen --extra dev; else uv sync --frozen; fi; else python -m pip install --upgrade pip && if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; elif [ -f pyproject.toml ]; then if python -c 'import importlib, pathlib, sys; t = importlib.import_module(\"tomllib\" if sys.version_info >= (3, 11) else \"pip._vendor.tomli\"); d = t.loads(pathlib.Path(\"pyproject.toml\").read_text(encoding=\"utf-8\")); proj = d.get(\"project\") if isinstance(d.get(\"project\"), dict) else {}; opt = proj.get(\"optional-dependencies\") if isinstance(proj.get(\"optional-dependencies\"), dict) else {}; sys.exit(0 if any(isinstance(k, str) and k.lower() == \"dev\" for k in opt) else 1)'; then pip install -e '.[dev]'; else pip install -e .; fi; elif [ -f requirements.txt ]; then pip install -r requirements.txt; fi; fi"
       lint-command:
         description: Lint command (empty to skip)
         type: string
@@ -67,7 +67,10 @@ jobs:
     env:
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       PIP_NO_INPUT: "1"
+      PIP_USER: "0"
       PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONNOUSERSITE: "1"
+      UV_SYSTEM_PYTHON: "false"
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -82,6 +85,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
+          : "${RUNNER_TEMP:?RUNNER_TEMP must be set}"
           gitconfig="${RUNNER_TEMP}/gitconfig"
           mkdir -p \
             "${RUNNER_TEMP}/tmp" \
@@ -133,16 +137,18 @@ jobs:
           PYTHON_VERSION: ${{ inputs.python-version }}
         run: |
           set -euo pipefail
+          : "${RUNNER_TEMP:?RUNNER_TEMP must be set}"
           if [[ ! "${PYTHON_VERSION}" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
             echo "::error::Invalid python-version input: ${PYTHON_VERSION}" >&2
             exit 1
           fi
-          if ! uv python find -- "$PYTHON_VERSION" >/dev/null 2>&1; then
+          unset VIRTUAL_ENV CONDA_PREFIX PYTHONHOME PYTHONPATH UV_PYTHON UV_SYSTEM_PYTHON
+          if ! uv python find --no-project --system -- "$PYTHON_VERSION" >/dev/null 2>&1; then
             uv python install -- "$PYTHON_VERSION"
           fi
           venv="${RUNNER_TEMP}/python-ci-venv"
           rm -rf "$venv"
-          uv venv "$venv" --python "$PYTHON_VERSION" --seed
+          uv venv --no-project "$venv" --python "$PYTHON_VERSION" --seed
           echo "$venv/bin" >> "$GITHUB_PATH"
           {
             echo "VIRTUAL_ENV=$venv"
@@ -159,7 +165,8 @@ jobs:
           CACHE_DEPENDENCY_PATH: ${{ inputs.cache-dependency-path }}
         run: |
           python - <<'PY'
-          import hashlib, os
+          import hashlib
+          import os
           from pathlib import Path
 
           SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".lake", "target"}

@@ -48,7 +48,10 @@ jobs:
     env:
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       PIP_NO_INPUT: "1"
+      PIP_USER: "0"
       PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONNOUSERSITE: "1"
+      UV_SYSTEM_PYTHON: "false"
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -63,6 +66,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
+          : "${RUNNER_TEMP:?RUNNER_TEMP must be set}"
           gitconfig="${RUNNER_TEMP}/gitconfig"
           mkdir -p \
             "${RUNNER_TEMP}/tmp" \
@@ -114,16 +118,18 @@ jobs:
           PYTHON_VERSION: ${{ inputs.python-version }}
         run: |
           set -euo pipefail
+          : "${RUNNER_TEMP:?RUNNER_TEMP must be set}"
           if [[ ! "${PYTHON_VERSION}" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
             echo "::error::Invalid python-version input: ${PYTHON_VERSION}" >&2
             exit 1
           fi
-          if ! uv python find -- "$PYTHON_VERSION" >/dev/null 2>&1; then
+          unset VIRTUAL_ENV CONDA_PREFIX PYTHONHOME PYTHONPATH UV_PYTHON UV_SYSTEM_PYTHON
+          if ! uv python find --no-project --system -- "$PYTHON_VERSION" >/dev/null 2>&1; then
             uv python install -- "$PYTHON_VERSION"
           fi
           venv="${RUNNER_TEMP}/lean-guard-venv"
           rm -rf "$venv"
-          uv venv "$venv" --python "$PYTHON_VERSION" --seed
+          uv venv --no-project "$venv" --python "$PYTHON_VERSION" --seed
           echo "$venv/bin" >> "$GITHUB_PATH"
           {
             echo "VIRTUAL_ENV=$venv"

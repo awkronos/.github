@@ -54,6 +54,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           set -euo pipefail
+          : "${RUNNER_TEMP:?RUNNER_TEMP must be set}"
           gitconfig="${RUNNER_TEMP}/gitconfig"
           swift_mod="${RUNNER_TEMP}/swift-module-cache"
           clang_mod="${RUNNER_TEMP}/clang-module-cache"
