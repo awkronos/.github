@@ -1792,37 +1792,49 @@ end
 
 # YAML 1.1 boolean synonyms are a parser-divergence hole in every boolean
 # gate below held to explicit `== false`: persist-credentials (checkout
-# credential persistence) and continue-on-error (failure masking, at job,
-# step and composite-step level alike). Ruby's Psych parses `no`/`No`/`NO`
-# and `off`/`Off`/`OFF` as boolean false, so `persist-credentials: off`
-# satisfies `dig("with", "persist-credentials") == false` and
-# `continue-on-error: off` satisfies `continue-on-error == false` -- both
-# pass this audit. The GitHub platform does not use YAML 1.1 booleans (the
-# `on:` trigger key -- parsed as boolean true by Psych, as the string "on"
-# by the platform -- proves the two parsers differ), so it hands the
-# consumer the string "off"/"no", which is not "false": checkout does not
-# accept it as disabling credential persistence, and the runner does not
-# accept it as disabling failure masking -- a failing verification job/step
-# can report success. The parsed gate can therefore no longer prove its own
-# property for these spellings. They are banished at the raw-text level
-# alongside the tab-indentation check. True-side synonyms (`yes`/`on`) need
-# no raw rule: Psych reads them as true and the parsed gate already rejects
-# them. Single-letter `n`/`y` are not booleans in Psych and are rejected as
-# strings by the parsed gate, so they are out of scope here. Case-variant
-# spellings of the canonical word itself (`False`, `FALSE`, `fAlSe`) are
-# the same hole one spelling over: Psych also resolves them to boolean
-# false, so they satisfy both parsed gates, while the platform hands the
-# consumer the string "False"/"FALSE", which is not "false". The raw scan
-# therefore flags every unquoted false-spelling except the exact canonical
-# `false`, for either gated key. Quoted *values* (`"off"`, `"False"`) parse
-# as strings and are already rejected by the parsed gates, so they are not
-# matched either.
+# credential persistence), continue-on-error (failure masking, at job,
+# step and composite-step level alike) and allow-unsafe-pr-checkout (the
+# checkout pwn-request toggle, workflow and composite alike). Ruby's Psych
+# parses `no`/`No`/`NO` and `off`/`Off`/`OFF` as boolean false, so
+# `persist-credentials: off` satisfies
+# `dig("with", "persist-credentials") == false`, `continue-on-error: off`
+# satisfies `continue-on-error == false` and
+# `allow-unsafe-pr-checkout: off` satisfies the checkout must-be-false
+# check -- all three pass the parsed audit alone. The GitHub platform
+# does not use YAML 1.1 booleans (the `on:` trigger key -- parsed as
+# boolean true by Psych, as the string "on" by the platform -- proves the
+# two parsers differ), so it hands the consumer the string "off"/"no",
+# which is not "false": checkout does not accept it as disabling
+# credential persistence or as keeping fork code out of the trusted
+# context, and the runner does not accept it as disabling failure
+# masking -- a failing verification job/step can report success. The
+# parsed gate can therefore no longer prove its own property for these
+# spellings. They are banished at the raw-text level alongside the
+# tab-indentation check. True-side synonyms (`yes`/`on`) need no raw
+# rule: Psych reads them as true and the parsed gate already rejects
+# them. Single-letter `n`/`y` are not booleans in Psych and are rejected
+# as strings by the parsed gate, so they are out of scope here.
+# Case-variant spellings of the canonical word itself (`False`, `FALSE`,
+# `fAlSe`) are the same hole one spelling over: Psych also resolves them
+# to boolean false, so they satisfy every parsed gate, while the platform
+# hands the consumer the string "False"/"FALSE", which is not "false".
+# The raw scan therefore flags every unquoted false-spelling except the
+# exact canonical `false`, for every gated key. Separator twins of a
+# gated key (`persist_credentials:`, `allow_unsafe_pr_checkout:`,
+# `continue_on_error:`) are held to the same rule: the parsed gates
+# normalise the twins to the canonical key they hold to false, so a twin
+# spelling the synonym passes them too, and the scan matches keys after
+# the same downcase + separator normalisation (a twin can only be a
+# spelling of the gated key, so the blunt anywhere-in-document match
+# this scan already uses gains no false positive from it). Quoted
+# *values* (`"off"`, `"False"`) parse as strings and are already
+# rejected by the parsed gates, so they are not matched either.
 #
 # The raw scan is AST-based, not a text regex: a regex over the bytes misses
 # the same synonym spelled as a quoted key (`"persist-credentials": off`),
 # an anchored value (`persist-credentials: &cred off`) or a tagged value
 # (`persist-credentials: !!bool off`), all of which Psych still parses to
-# boolean false. Walking Psych's node tree finds either gated key in any
+# boolean false. Walking Psych's node tree finds any gated key in any
 # quoting/flow style and flags its value when the value scalar is unquoted
 # and spells no/off in any case, or spells false in any non-canonical case.
 # The old text regexes survive only as a fallback for raw text Psych cannot
@@ -1830,7 +1842,8 @@ end
 # this is defence in depth).
 PERSIST_CREDENTIALS_YAML11_FALSE_RE = /persist-credentials\s*:\s*(?:no|off)\b/i.freeze
 CONTINUE_ON_ERROR_YAML11_FALSE_RE = /continue-on-error\s*:\s*(?:no|off)\b/i.freeze
-BOOLEAN_FALSE_GATE_KEYS = %w[persist-credentials continue-on-error].freeze
+ALLOW_UNSAFE_PR_CHECKOUT_YAML11_FALSE_RE = /allow-unsafe-pr-checkout\s*:\s*(?:no|off)\b/i.freeze
+BOOLEAN_FALSE_GATE_KEYS = %w[persist-credentials continue-on-error allow-unsafe-pr-checkout].freeze
 
 def yaml11_false_synonym_scalar?(node)
   return false unless node.is_a?(Psych::Nodes::Scalar) && !node.quoted
@@ -1842,13 +1855,17 @@ end
 # Returns the gated key (canonical lowercase) whose value is spelled with a
 # non-canonical YAML 1.1 false synonym, or nil when no mapping in the tree
 # carries such a spelling. The walk covers every mapping in the document,
-# so job, step and composite-step spellings of either key are all found.
+# so job, step and composite-step spellings of any gated key are all found.
+# Keys are matched after downcasing and separator normalisation (the same
+# normalisation the parsed gates apply to with: keys), so a separator twin
+# spelling the synonym is flagged under its canonical name too.
 def yaml11_false_synonym_key_in_node(node)
   case node
   when Psych::Nodes::Mapping
     node.children.each_slice(2) do |key, value|
-      if key.is_a?(Psych::Nodes::Scalar) && BOOLEAN_FALSE_GATE_KEYS.include?(key.value.to_s.downcase) && yaml11_false_synonym_scalar?(value)
-        return key.value.to_s.downcase
+      canonical = key.is_a?(Psych::Nodes::Scalar) ? key.value.to_s.downcase.tr("_", "-") : nil
+      if canonical && BOOLEAN_FALSE_GATE_KEYS.include?(canonical) && yaml11_false_synonym_scalar?(value)
+        return canonical
       end
 
       found = yaml11_false_synonym_key_in_node(key) || yaml11_false_synonym_key_in_node(value)
@@ -1874,6 +1891,8 @@ def yaml_boolean_synonym_errors(label, raw)
       "persist-credentials"
     elsif raw.to_s.match?(CONTINUE_ON_ERROR_YAML11_FALSE_RE)
       "continue-on-error"
+    elsif raw.to_s.match?(ALLOW_UNSAFE_PR_CHECKOUT_YAML11_FALSE_RE)
+      "allow-unsafe-pr-checkout"
     end
   end
   return [] unless flagged_key
@@ -9905,6 +9924,162 @@ assert_true(
   ).any? { |e| e.include?("continue-on-error must be false") },
   "quoted continue-on-error \"off\" (string, not boolean) must be rejected by the parsed gate"
 )
+
+# Self-test the YAML 1.1 synonym scan against allow-unsafe-pr-checkout, the
+# third boolean gate held to explicit `== false` in this audit. The
+# checkout-specific gate above requires boolean false on every
+# allow-unsafe-pr-checkout key (workflow and composite alike), yet the raw
+# scan below still covered only the two older keys (persist-credentials,
+# continue-on-error): Psych resolves `off`/`no` and case-variant `False` to
+# boolean false exactly as it does for those keys (proven above), so
+# `allow-unsafe-pr-checkout: off` satisfied the parsed gate and passed the
+# parsed audit alone -- while the platform hands checkout the string "off",
+# which is not "false", so the pinned fork-code checkout stays unproven
+# exactly as credentials persistence stayed unproven for the older key.
+# Prove each spelling passes the parsed audit alone yet is flagged by the
+# raw scan (workflow checkout step here), that a composite checkout step
+# spelling is flagged too, and that canonical `false` stays clean while
+# quoted "off"/"False" stay out of the raw scan (they parse as strings, so
+# the parsed gate already rejects them).
+%w[off Off OFF no No NO False FALSE fAlSe].each do |synonym|
+  raw_bad = <<~YAML
+    name: Template Fixture
+    on: [push]
+    concurrency:
+      group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    permissions:
+      contents: read
+    jobs:
+      verify:
+        permissions:
+          contents: read
+        runs-on: [self-hosted, macOS, ARM64, light, ci-pool]
+        steps:
+          - name: Checkout
+            uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+            with:
+              persist-credentials: false
+              allow-unsafe-pr-checkout: #{synonym}
+  YAML
+  parsed = YAML.safe_load(raw_bad, aliases: false)
+  parsed_errs = audit_workflow_or_template_doc("unsafe-synonym-#{synonym}", parsed, require_workflow_call: false)
+  assert_true(
+    parsed_errs.none? { |e| e.include?("allow-unsafe-pr-checkout") },
+    "allow-unsafe-pr-checkout synonym #{synonym.inspect} must pass the parsed audit alone (proves the gap), got #{parsed_errs.inspect}"
+  )
+  raw_errs = yaml_boolean_synonym_errors("unsafe-synonym-#{synonym}", raw_bad)
+  assert_true(
+    raw_errs.any? { |e| e.include?("allow-unsafe-pr-checkout") },
+    "allow-unsafe-pr-checkout synonym #{synonym.inspect} must be flagged by the raw scan, got #{raw_errs.inspect}"
+  )
+end
+
+# Quoted-key, anchored-value, tagged-value, flow-mapping, case-variant and
+# underscore-twin spellings reach the same hole through a different shape:
+# Psych still parses each value to boolean false (so the parsed gate passes
+# them -- the twin and case-variant keys are normalised by the parsed gate
+# exactly like the canonical key), and the AST walk flags the value node
+# regardless of key quoting/anchoring/tagging. The twin spelling is the
+# same separator twin the parsed gate already normalises, so it must be
+# held to the same canonical-false rule instead of lagging one twin behind.
+{
+  "double-quoted-key" => %q{"allow-unsafe-pr-checkout": off},
+  "single-quoted-key" => %q{'allow-unsafe-pr-checkout': No},
+  "anchored-value" => "allow-unsafe-pr-checkout: &unsafe off",
+  "tagged-value" => "allow-unsafe-pr-checkout: !!bool off",
+  "case-variant-key" => "Allow-Unsafe-PR-Checkout: False",
+  "underscore-twin" => "allow_unsafe_pr_checkout: off"
+}.each do |shape_name, unsafe_line|
+  raw_bad = <<~YAML
+    name: Template Fixture
+    on: [push]
+    concurrency:
+      group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    permissions:
+      contents: read
+    jobs:
+      verify:
+        permissions:
+          contents: read
+        runs-on: [self-hosted, macOS, ARM64, light, ci-pool]
+        steps:
+          - name: Checkout
+            uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+            with:
+              persist-credentials: false
+              #{unsafe_line}
+  YAML
+  parsed = YAML.safe_load(raw_bad, aliases: false)
+  parsed_errs = audit_workflow_or_template_doc("unsafe-shape-#{shape_name}", parsed, require_workflow_call: false)
+  assert_true(
+    parsed_errs.none? { |e| e.include?("allow-unsafe-pr-checkout") },
+    "allow-unsafe-pr-checkout shape #{shape_name} must pass the parsed audit alone (proves the gap), got #{parsed_errs.inspect}"
+  )
+  raw_errs = yaml_boolean_synonym_errors("unsafe-shape-#{shape_name}", raw_bad)
+  assert_true(
+    raw_errs.any? { |e| e.include?("allow-unsafe-pr-checkout") },
+    "allow-unsafe-pr-checkout shape #{shape_name} must be flagged by the raw scan, got #{raw_errs.inspect}"
+  )
+end
+assert_true(
+  yaml_boolean_synonym_errors("unsafe-flow-mapping", "with: {allow-unsafe-pr-checkout: off}\n").any? { |e| e.include?("allow-unsafe-pr-checkout") },
+  "allow-unsafe-pr-checkout flow-mapping synonym must be flagged by the raw scan"
+)
+
+# A composite checkout step spelling the synonym is the same hole one
+# level down: the raw scan walks every mapping in the document, so it
+# flags the composite spelling too, while the parsed composite audit
+# passes it alone.
+UNSAFE_COMPOSITE_SYNONYM_RAW = <<~YAML
+  name: Composite Fixture
+  description: Synthetic composite action fixture
+  runs:
+    using: composite
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          allow-unsafe-pr-checkout: off
+YAML
+assert_true(
+  audit_composite_action_doc("unsafe-composite-synonym", YAML.safe_load(UNSAFE_COMPOSITE_SYNONYM_RAW, aliases: false)).none? { |e| e.include?("allow-unsafe-pr-checkout") },
+  "composite allow-unsafe-pr-checkout: off must pass the parsed composite audit alone (proves the gap)"
+)
+assert_true(
+  yaml_boolean_synonym_errors("unsafe-composite-synonym", UNSAFE_COMPOSITE_SYNONYM_RAW).any? { |e| e.include?("allow-unsafe-pr-checkout") },
+  "composite allow-unsafe-pr-checkout: off must be flagged by the raw scan"
+)
+
+# Separator twins of the older gated keys reach the same hole through a
+# different shape: the parsed gates normalise `persist_credentials` to the
+# canonical key they hold to false, and the raw scan must hold the twin to
+# the same canonical-false rule instead of matching only the hyphenated
+# spelling. `persist_credentials: off` beside the canonical false passes
+# the parsed audit alone (Psych reads both as false, the exact-key dig
+# reads the canonical one, the case-variant check normalises the twin)
+# yet is flagged by the raw scan as defence in depth.
+assert_true(
+  yaml_boolean_synonym_errors("persist-twin-synonym", "with:\n  persist-credentials: false\n  persist_credentials: off\n").any? { |e| e.include?("persist-credentials") },
+  "persist_credentials: off twin must be flagged by the raw scan"
+)
+assert_true(
+  yaml_boolean_synonym_errors("coe-twin-synonym", "continue_on_error: off\n").any? { |e| e.include?("continue-on-error") },
+  "continue_on_error: off twin must be flagged by the raw scan"
+)
+
+assert_true(
+  yaml_boolean_synonym_errors("unsafe-canonical", "with:\n  allow-unsafe-pr-checkout: false\n").empty?,
+  "canonical allow-unsafe-pr-checkout: false must pass the raw scan"
+)
+%w[%q{"off"} %q{"False"}].each do |quoted_value|
+  assert_true(
+    yaml_boolean_synonym_errors("unsafe-quoted-value", "with:\n  allow-unsafe-pr-checkout: #{quoted_value}\n").empty?,
+    "quoted allow-unsafe-pr-checkout value #{quoted_value} parses as a string and must pass the raw scan (the parsed gate still rejects it)"
+  )
+end
 
 # Self-test the duplicate-mapping-key raw scan: Psych resolves duplicate
 # keys last-wins (proven below), so a step spelling `uses: evil/action@v1`
