@@ -31,6 +31,32 @@ def assert_true(cond, message)
   abort "CONTRACT FAILURE: #{message}" unless cond
 end
 
+# A concurrency group is SHA-keyed on main only if the mandated
+# MAIN_SHA_KEY_EXPR actually evaluates there. A bare substring test on the
+# raw group string cannot prove that: the substring can be smuggled as
+# literal text outside any ${{ }} expression (a static group spelling the
+# expression verbatim, or a ref-keyed expression followed by the expression
+# as dead literal text). In every smuggled shape the evaluated group is
+# constant across main commits, so pending main runs coalesce/evict and a
+# main verification run can be silently dropped -- the exact loss the
+# SHA-keyed concurrency gate exists to close. The helper therefore
+# requires the substring inside a ${{ }} expression, with single-quoted
+# string literals stripped from both sides (the mandated expression itself
+# contains one) so it must occur as evaluated expression code, not as inert
+# text -- including the defence-in-depth case of the substring carried only
+# as string-literal content inside an expression. A group with no
+# expression at all, or with the substring only outside expressions /
+# inside string literals, fails. (Residual limit, same as every substring
+# check in this audit: a semantically dead branch inside an expression is
+# not distinguishable without a full expression evaluator.)
+def concurrency_group_sha_keyed?(group)
+  strip_literals = ->(text) { text.gsub(/'(?:[^']|'')*'/, "") }
+  canonical = strip_literals.call(MAIN_SHA_KEY_EXPR)
+  group.to_s.scan(/\$\{\{(.*?)\}\}/m).flatten.any? do |expr|
+    strip_literals.call(expr).include?(canonical)
+  end
+end
+
 def workflow_on(doc)
   doc.fetch("on") { doc.fetch(true) }
 end
@@ -388,7 +414,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
   else
     group = conc["group"].to_s
     cancel = conc["cancel-in-progress"]
-    unless group.include?(MAIN_SHA_KEY_EXPR)
+    unless concurrency_group_sha_keyed?(group)
       errors << "#{label}: concurrency.group must key refs/heads/main on github.sha (#{MAIN_SHA_KEY_EXPR}), got #{group.inspect}"
     end
     unless cancel == MAIN_CANCEL_EXPR
@@ -441,7 +467,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         else
           job_group = job_conc["group"].to_s
           job_cancel = job_conc["cancel-in-progress"]
-          unless job_group.include?(MAIN_SHA_KEY_EXPR)
+          unless concurrency_group_sha_keyed?(job_group)
             errors << "#{label}: job #{job_id} concurrency.group must key refs/heads/main on github.sha (#{MAIN_SHA_KEY_EXPR}), got #{job_group.inspect}"
           end
           unless job_cancel == MAIN_CANCEL_EXPR
@@ -901,6 +927,23 @@ assert_true(
   "SHA-keyed job-level concurrency must pass audit_workflow_or_template_doc"
 )
 
+# The SHA-key expression inside a larger evaluated expression (e.g. wrapped
+# in format(...)) still keys main on github.sha at runtime and must pass;
+# only literal-text smuggling of the mandated substring (below) is banned.
+assert_true(
+  audit_workflow_or_template_doc(
+    "concurrency-group-format-wrapped-sha-key",
+    valid_template_fixture.merge(
+      "concurrency" => {
+        "group" => "ci-${{ format('{0}', github.ref == 'refs/heads/main' && github.sha || github.ref) }}",
+        "cancel-in-progress" => "${{ github.ref != 'refs/heads/main' }}"
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "SHA-key expression wrapped in format(...) must pass audit_workflow_or_template_doc"
+)
+
 # Checkout with only depth/persist inputs (fetch-depth via inputs) is compliant:
 # the repository/ref override ban must stay narrow and not flag benign with: wiring.
 assert_true(
@@ -1092,6 +1135,47 @@ assert_true(
       "jobs" => {
         "verify" => valid_template_fixture.dig("jobs", "verify").merge(
           "concurrency" => { "group" => "ci-${{ github.ref }}", "cancel-in-progress" => true }
+        )
+      }
+    ),
+    "job verify concurrency.group must key refs/heads/main on github.sha"
+  ],
+  [
+    "concurrency-group-literal-smuggle",
+    valid_template_fixture.merge(
+      "concurrency" => {
+        "group" => "ci-github.ref == 'refs/heads/main' && github.sha || github.ref",
+        "cancel-in-progress" => "${{ github.ref != 'refs/heads/main' }}"
+      }
+    ),
+    "concurrency.group must key refs/heads/main on github.sha"
+  ],
+  [
+    "concurrency-group-expression-plus-literal-smuggle",
+    valid_template_fixture.merge(
+      "concurrency" => {
+        "group" => "ci-${{ github.ref }}-github.ref == 'refs/heads/main' && github.sha || github.ref",
+        "cancel-in-progress" => "${{ github.ref != 'refs/heads/main' }}"
+      }
+    ),
+    "concurrency.group must key refs/heads/main on github.sha"
+  ],
+  [
+    "concurrency-group-string-literal-smuggle",
+    valid_template_fixture.merge(
+      "concurrency" => {
+        "group" => "ci-${{ format('github.ref == ''refs/heads/main'' && github.sha || github.ref', github.ref) }}",
+        "cancel-in-progress" => "${{ github.ref != 'refs/heads/main' }}"
+      }
+    ),
+    "concurrency.group must key refs/heads/main on github.sha"
+  ],
+  [
+    "job-concurrency-group-literal-smuggle",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "concurrency" => { "group" => "ci-github.ref == 'refs/heads/main' && github.sha || github.ref", "cancel-in-progress" => "${{ github.ref != 'refs/heads/main' }}" }
         )
       }
     ),
@@ -2303,6 +2387,42 @@ def eval_concurrency_group(group_expr, ctx)
     end
   end
 end
+
+# Self-test the concurrency-group smuggling fixtures above: the inert-text
+# shapes carry the mandated SHA-key substring (so the old bare-substring
+# check passed them), yet the smuggled groups evaluate to the SAME group for two
+# different main commits -- pending main runs coalesce/evict and a main
+# verification run can be silently dropped -- while the genuine SHA-keyed
+# group keeps them distinct. The hazard is real, not a spelling preference.
+SMUGGLED_GROUPS = [
+  "ci-github.ref == 'refs/heads/main' && github.sha || github.ref",
+  "ci-${{ github.ref }}-github.ref == 'refs/heads/main' && github.sha || github.ref",
+  "ci-${{ format('github.ref == ''refs/heads/main'' && github.sha || github.ref', github.ref) }}"
+].freeze
+SMUGGLED_GROUPS.each_with_index do |smuggled, idx|
+  # The first two carry the mandated substring as inert text, so the old
+  # bare-substring check passed them (the gap this gate closes). The third
+  # carries it only as string-literal content (its inner quotes doubled per
+  # expression syntax), which the old check already rejected; it is pinned
+  # here as defence in depth for the new helper.
+  if idx < 2
+    assert_true(
+      smuggled.include?(MAIN_SHA_KEY_EXPR),
+      "smuggled group fixture #{idx} must contain the mandated substring (proves the old substring check passed it)"
+    )
+  end
+  smuggle_ctx = { "github.repository" => "awkronos/example", "github.workflow" => "CI", "inputs.concurrency-key" => "default" }
+  g1 = eval_concurrency_group(smuggled, smuggle_ctx.merge("github.ref" => "refs/heads/main", "github.sha" => "a" * 40))
+  g2 = eval_concurrency_group(smuggled, smuggle_ctx.merge("github.ref" => "refs/heads/main", "github.sha" => "b" * 40))
+  assert_true(g1 == g2, "smuggled group fixture #{idx} must coalesce two main commits (proves the hazard), got #{g1.inspect} vs #{g2.inspect}")
+end
+genuine_group = valid_template_fixture.dig("concurrency", "group").to_s
+genuine_ctx = { "github.repository" => "awkronos/example", "github.workflow" => "CI", "inputs.concurrency-key" => "default" }
+assert_true(
+  eval_concurrency_group(genuine_group, genuine_ctx.merge("github.ref" => "refs/heads/main", "github.sha" => "a" * 40)) !=
+    eval_concurrency_group(genuine_group, genuine_ctx.merge("github.ref" => "refs/heads/main", "github.sha" => "b" * 40)),
+  "genuine SHA-keyed group must keep two main commits distinct"
+)
 
 parsed = {}
 
