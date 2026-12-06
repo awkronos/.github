@@ -1494,7 +1494,23 @@ end
 # (`ref:`/`sha:`/`matrix:` are spaceless, so they have no separator
 # twin), and the shared function already covers job-level
 # reusable-call with: and composite steps.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout sparse-checkout sparse-checkout-cone-mode prefix suffix latest results_format publish_results filter fetch-tags set-safe-directory show-progress ssh-strict ssh-user server store-dir external-repository-queries gist-id skip-token-revoke logout environment token-format architecture check-latest distribution dotnet-quality allow-prereleases lts allow-alpha dotnet-channel workloads python-arch freethreaded download-from-astral-mirror manifest-file venv-path checksum require-checksums java-package mvn-toolchain-vendor verify-signature verify-signature-public-key server-password-env-var server-username-env-var gpg-passphrase-env-var base-url server-url skip-queries post-processed-sarif-path subject-path predicate-path predicate predicate-type push-to-registry workdir config-inline ref sha matrix expect-error check_name debug-artifact-name debug-database-name].freeze
+# The attestation, artifact-download and AWS profile/account
+# spellings are the same holes one input name over from
+# already-gated neighbours, on three more pinned actions. See
+# the self-test note for the full per-input rationale; in
+# short, actions/attest's `subject-checksums:`/`sbom-path:`
+# read caller-selected subject files, actions/download-
+# artifact's `artifact-ids:` selects artifacts by ID and its
+# `digest-mismatch:` masks a digest failure, and
+# configure-aws-credentials' `aws-profile:`/
+# `allowed-account-ids:`/`force-skip-oidc:` select the
+# credential profile, the accepted accounts and whether OIDC
+# federation is skipped. All fourteen now hold to the
+# sanctioned set (static selections stay legitimate); keys
+# stay matched case-insensitively, the hyphen/underscore
+# twins derive mechanically, and the shared function already
+# covers job-level reusable-call with: and composite steps.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout sparse-checkout sparse-checkout-cone-mode prefix suffix latest results_format publish_results filter fetch-tags set-safe-directory show-progress ssh-strict ssh-user server store-dir external-repository-queries gist-id skip-token-revoke logout environment token-format architecture check-latest distribution dotnet-quality allow-prereleases lts allow-alpha dotnet-channel workloads python-arch freethreaded download-from-astral-mirror manifest-file venv-path checksum require-checksums java-package mvn-toolchain-vendor verify-signature verify-signature-public-key server-password-env-var server-username-env-var gpg-passphrase-env-var base-url server-url skip-queries post-processed-sarif-path subject-path predicate-path predicate predicate-type push-to-registry workdir config-inline ref sha matrix expect-error check_name debug-artifact-name debug-database-name subject-checksums sbom-path subject-version create-storage-record show-summary artifact-ids merge-multiple skip-decompress digest-mismatch aws-profile allowed-account-ids force-skip-oidc unset-current-credentials use-existing-credentials].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -10613,6 +10629,107 @@ CODEQL_SELECTION_FIXTURES = [
   ["codeql-init-debug-database-name", "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "debug-database-name", "debug_database_name", "codeql-db"]
 ].freeze
 CODEQL_SELECTION_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  step_cases = [["step-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { key => "${{ inputs.value }}" } }, key]]
+  step_cases << ["step-twin-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { twin => "${{ matrix.value }}" } }, twin] if twin
+  step_cases.each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("with: #{expected_key} must not interpolate unvalidated ${{ }} expressions") },
+      "validator self-test #{sub_name} must catch with: #{expected_key} interpolation, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.value }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test job-with-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Step", "uses" => uses, "with" => { key => "${{ inputs.value }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test composite-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  static_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+      "steps" => [{ "name" => "Step", "uses" => uses, "with" => { key => static_value } }]
+    ) }
+  )
+  assert_true(
+    audit_workflow_or_template_doc("static-#{case_name}-ok", static_doc, require_workflow_call: false).empty?,
+    "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Self-test the attestation subject-file, artifact-download
+# verification/selection and AWS profile/account spellings (see
+# the destination-list note above): actions/attest's
+# `subject-checksums:` names the checksums file the action reads
+# for the subjects it attests and its `sbom-path:` the SBOM file
+# it attests -- the file-read twins of the already-gated
+# `subject-path:`/`predicate-path:` on the same action -- its
+# `subject-version:` is the version recorded for the attested
+# subject, its `create-storage-record:` decides whether a storage
+# record for the attestation is created in the registry (the
+# publication twin of the already-gated `push-to-registry:`) and
+# its `show-summary:` attaches the generated attestations to the
+# workflow run summary page; actions/download-artifact's
+# `artifact-ids:` selects the artifacts downloaded by ID (the ID
+# twin of the already-gated `name:`/`pattern:`/`run-id:` on the
+# same action), its `digest-mismatch:` selects the behaviour
+# when a downloaded artifact's digest does not match the
+# expected digest (`ignore` masks the mismatch, the
+# verification-failure-masking twin of the already-gated
+# `verify-signature:`/`expect-error:`), its `merge-multiple:`
+# changes the destination layout when several artifacts match
+# (the destination twin of the already-gated `path:`) and its
+# `skip-decompress:` decides whether the downloaded artifact is
+# extracted before later steps execute its contents; and
+# aws-actions/configure-aws-credentials' `aws-profile:` names
+# the profile the minted credentials are written to in
+# ~/.aws/credentials and ~/.aws/config (the credential-file
+# destination twin of google-auth's already-gated
+# `create_credentials_file:`), its `allowed-account-ids:` lists
+# the AWS account IDs the action accepts credentials for (the
+# principal-selection twin of the already-gated
+# `role-to-assume:`), its `force-skip-oidc:` skips the OIDC
+# provider even when the id-token permission is set (the
+# federation-bypass twin of the already-gated
+# `workload_identity_provider:`), and its
+# `unset-current-credentials:`/`use-existing-credentials:`
+# are the credential-lifecycle toggles of the already-gated
+# `output-credentials:` on the same action. All fourteen passed
+# this audit with zero errors while the runner attested
+# caller-selected files, downloaded caller-selected artifacts
+# while ignoring digest mismatches, and minted/wrote credentials
+# for a caller-chosen profile or account unscreened. All
+# fourteen now hold to the sanctioned set (static selections stay
+# legitimate); keys stay matched case-insensitively, the
+# hyphen/underscore twins derive mechanically, and the shared
+# function already covers job-level reusable-call with: and
+# composite steps.
+ATTEST_DOWNLOAD_AWS_FIXTURES = [
+  ["attest-subject-checksums", "actions/attest@0057852bfaa89a56745cba8c7296529d2fc39830", "subject-checksums", "subject_checksums", "checksums.txt"],
+  ["attest-sbom-path", "actions/attest@0057852bfaa89a56745cba8c7296529d2fc39830", "sbom-path", "sbom_path", "sbom.json"],
+  ["attest-subject-version", "actions/attest@0057852bfaa89a56745cba8c7296529d2fc39830", "subject-version", "subject_version", "1.0.0"],
+  ["attest-create-storage-record", "actions/attest@0057852bfaa89a56745cba8c7296529d2fc39830", "create-storage-record", "create_storage_record", true],
+  ["attest-show-summary", "actions/attest@0057852bfaa89a56745cba8c7296529d2fc39830", "show-summary", "show_summary", true],
+  ["download-artifact-ids", "actions/download-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "artifact-ids", "artifact_ids", "123456"],
+  ["download-merge-multiple", "actions/download-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "merge-multiple", "merge_multiple", true],
+  ["download-skip-decompress", "actions/download-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "skip-decompress", "skip_decompress", true],
+  ["download-digest-mismatch", "actions/download-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "digest-mismatch", "digest_mismatch", "warn"],
+  ["aws-aws-profile", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "aws-profile", "aws_profile", "default"],
+  ["aws-allowed-account-ids", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "allowed-account-ids", "allowed_account_ids", "123456789012"],
+  ["aws-force-skip-oidc", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "force-skip-oidc", "force_skip_oidc", false],
+  ["aws-unset-current-credentials", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "unset-current-credentials", "unset_current_credentials", false],
+  ["aws-use-existing-credentials", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "use-existing-credentials", "use_existing_credentials", false]
+].freeze
+ATTEST_DOWNLOAD_AWS_FIXTURES.each do |case_name, uses, key, twin, static_value|
   step_cases = [["step-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { key => "${{ inputs.value }}" } }, key]]
   step_cases << ["step-twin-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { twin => "${{ matrix.value }}" } }, twin] if twin
   step_cases.each do |sub_name, step, expected_key|
