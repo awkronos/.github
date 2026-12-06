@@ -180,6 +180,25 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         if step["uses"].to_s.downcase.start_with?("actions/checkout@") && step.dig("with", "persist-credentials") != false
           errors << "#{label}: step #{step["name"].inspect} actions/checkout must set persist-credentials: false"
         end
+        # Checkout must fetch the triggering repo at the triggering ref. A
+        # repository:/ref: override (literal, ${{ }} expression, or case
+        # variant — action inputs are case-insensitive) substitutes an
+        # unpinned code source / revision that the later run: steps then
+        # execute (install/test/lint), exactly like an unpinned action,
+        # while persist-credentials: false still passes above. Benign
+        # with: wiring (fetch-depth, clean, ...) stays legitimate.
+        if step["uses"].to_s.downcase.start_with?("actions/checkout@")
+          checkout_with = step["with"]
+          if checkout_with.is_a?(Hash)
+            checkout_keys = checkout_with.keys.map { |k| k.to_s.downcase }
+            if checkout_keys.include?("repository")
+              errors << "#{label}: step #{step["name"].inspect} must not override checkout repository: (unpinned code-source substitution bypasses the SHA pin audit)"
+            end
+            if checkout_keys.include?("ref")
+              errors << "#{label}: step #{step["name"].inspect} must not override checkout ref: (unpinned revision substitution bypasses the SHA pin audit)"
+            end
+          end
+        end
         if step.key?("run") && step["run"].to_s.include?("${{")
           errors << "#{label}: step #{step["name"].inspect} must never interpolate ${{ }} directly inside run: (use env: indirection)"
         end
@@ -219,6 +238,21 @@ def audit_composite_action_doc(label, data)
     end
     if step["uses"].to_s.downcase.start_with?("actions/checkout@") && step.dig("with", "persist-credentials") != false
       errors << "#{label}: step #{step["name"].inspect} actions/checkout must set persist-credentials: false"
+    end
+    # Same code-source substitution hole as in workflows: repository:/ref:
+    # on a composite checkout step checks out unpinned code the composite's
+    # own run: steps then execute. Keys matched case-insensitively.
+    if step["uses"].to_s.downcase.start_with?("actions/checkout@")
+      checkout_with = step["with"]
+      if checkout_with.is_a?(Hash)
+        checkout_keys = checkout_with.keys.map { |k| k.to_s.downcase }
+        if checkout_keys.include?("repository")
+          errors << "#{label}: step #{step["name"].inspect} must not override checkout repository: (unpinned code-source substitution bypasses the SHA pin audit)"
+        end
+        if checkout_keys.include?("ref")
+          errors << "#{label}: step #{step["name"].inspect} must not override checkout ref: (unpinned revision substitution bypasses the SHA pin audit)"
+        end
+      end
     end
     if step.key?("run") && step["run"].to_s.include?("${{")
       errors << "#{label}: step #{step["name"].inspect} must pass inputs via env: rather than inline ${{ }} in run:"
@@ -332,6 +366,25 @@ job_conc_ok = valid_template_fixture.merge(
 assert_true(
   audit_workflow_or_template_doc("job-concurrency-ok", job_conc_ok, require_workflow_call: false).empty?,
   "SHA-keyed job-level concurrency must pass audit_workflow_or_template_doc"
+)
+
+# Checkout with only depth/persist inputs (fetch-depth via inputs) is compliant:
+# the repository/ref override ban must stay narrow and not flag benign with: wiring.
+assert_true(
+  audit_workflow_or_template_doc(
+    "checkout-fetch-depth-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "fetch-depth" => "${{ inputs.fetch-depth }}" } }
+          ]
+        )
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "checkout with fetch-depth interpolation and no repository/ref override must pass audit_workflow_or_template_doc"
 )
 
 # Uppercase checkout spelling with persist-credentials: false is compliant.
@@ -519,6 +572,58 @@ assert_true(
     "must not specify services:"
   ],
   [
+    "checkout-repository-literal",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "repository" => "evil/repo" } }
+          ]
+        )
+      }
+    ),
+    "must not override checkout repository:"
+  ],
+  [
+    "checkout-repository-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "repository" => "${{ inputs.repo }}" } }
+          ]
+        )
+      }
+    ),
+    "must not override checkout repository:"
+  ],
+  [
+    "checkout-ref-literal",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "ref" => "evil-branch" } }
+          ]
+        )
+      }
+    ),
+    "must not override checkout ref:"
+  ],
+  [
+    "checkout-repository-ref-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "Repository" => "evil/repo", "REF" => "${{ inputs.ref }}" } }
+          ]
+        )
+      }
+    ),
+    "must not override checkout repository:"
+  ],
+  [
     "step-env-on-uses-matrix-interpolation",
     valid_template_fixture.merge(
       "jobs" => {
@@ -598,6 +703,24 @@ assert_true(
       )
     ),
     "persist-credentials: false"
+  ],
+  [
+    "composite-checkout-repository-literal",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "repository" => "evil/repo" } }]
+      )
+    ),
+    "must not override checkout repository:"
+  ],
+  [
+    "composite-checkout-ref-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "ref" => "${{ inputs.ref }}" } }]
+      )
+    ),
+    "must not override checkout ref:"
   ],
   [
     "composite-uses-step-env-interpolation",
