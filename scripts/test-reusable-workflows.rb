@@ -187,8 +187,11 @@ end
 # `dockerfile:`, `cache-from:`, `cache-to:`, `file:`, `outputs:`,
 # `secret-files:`, `tags:`, `build-args:`, `build-contexts:`,
 # `go-version-file:`, `jdkfile:`, `global-json-file:`, `images:`,
-# `bake-file:`) or a network destination (`registry-url:`, `registry:`,
-# `endpoint:`) are evaluated by
+# `bake-file:`, `package-json-file:`, `cache_local_path:`,
+# `version-file:`, `settings-path:`, `cache-directory:`, `files:`,
+# `asset_path:`, `name:`, `pattern:`, `repository:`, `run-id:`) or a
+# network destination (`registry-url:`, `registry:`, `endpoint:`,
+# `source-url:`, `github-api-url:`) are evaluated by
 # the runner before
 # the action process starts, with no chance for a validating run:
 # script to screen the value -- the same pre-action hole already
@@ -278,11 +281,54 @@ end
 # shared self-hosted pool. All six now hold to the same sanctioned set;
 # keys stay matched case-insensitively and the shared function already
 # covers job-level reusable-call with: and composite steps.
-# Non-destination with: wiring stays legitimate: cache
+# The setup-action spellings were still not exhausted either, and
+# two of them are separator twins of already-gated keys: actions/
+# setup-node spells its manifest input `package-json-file:` (hyphens)
+# where pnpm/action-setup spells the same input `package_json_file:`
+# (underscores, gated above), so `package-json-file: ${{ inputs.pkg }}`
+# read a caller-selected manifest while this audit saw only the
+# underscore twin; pnpm/action-setup in turn spells its cache
+# directory `cache_local_path:` (underscores) where astral-sh/setup-
+# uv spells the same input `cache-local-path:` (hyphens, gated
+# above), so `cache_local_path: ${{ inputs.cache }}` wrote the
+# pnpm cache to a caller-selected directory on the shared self-hosted
+# pool. The remaining setup/registry spellings are one input name
+# over from gated analogues: astral-sh/setup-uv's `version-file:`
+# selects the version manifest it reads to resolve the toolchain
+# (analogue of node-version-file:/python-version-file:/go-version-
+# file:), actions/setup-java's `settings-path:` names the settings.xml
+# the action reads and writes (including the Maven server credentials
+# it embeds), actions/setup-dotnet's `cache-directory:` names the
+# NuGet cache directory it restores/saves (analogue of cache-local-
+# path:) and its `source-url:` names the NuGet feed it restores from
+# (a network destination, analogue of registry-url:), and actions/
+# create-github-app-token's `github-api-url:` names the GitHub API
+# host the app installation token -- minted from the app private key
+# -- is requested from (a network destination, analogue of checkout's
+# already-gated github-server-url: and setup-buildx's endpoint:). The
+# release/artifact spellings are the same resource-selection hole one
+# action over: softprops/action-gh-release's `files:` glob names the
+# workspace files uploaded as release assets, actions/upload-release-
+# asset's `asset_path:` names the file uploaded as a release asset
+# (analogue of file:), and actions/download-artifact's `name:`/
+# `pattern:` select the artifacts downloaded, its `repository:`/
+# `run-id:` select a foreign repository/run to download them from
+# (the exact analogue of checkout's already-banned repository: code-
+# source substitution, one action over) -- all evaluated before the
+# action process starts, with no chance for a validating run: script
+# to screen the selected resources. All thirteen passed this audit
+# with zero errors while the runner read caller-selected manifests
+# and settings, restored from caller-chosen feeds and API hosts,
+# uploaded caller-selected files as release assets and downloaded
+# caller-selected artifacts from caller-chosen repositories on the
+# shared self-hosted pool. All thirteen now hold to the same
+# sanctioned set; keys stay matched case-insensitively and the shared
+# function already covers job-level reusable-call with: and composite
+# steps. Non-destination with: wiring stays legitimate: cache
 # `key:`/`restore-keys:` and `cache-dependency-path:` are not
 # destinations (the latter is not an exact destination key) and keep
 # their existing sanctioned interpolations.
-ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint].freeze
+ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id].freeze
 
 def action_with_destination_errors(label, with_node, context)
   return [] unless with_node.is_a?(Hash)
@@ -1668,7 +1714,17 @@ assert_true(
   ["static-version-file-family", "actions/setup-go@0057852bfaa89a56745cba8c7296529d2fc39830", { "go-version-file" => "go.mod" }],
   ["static-jdkfile-global-json-file", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", { "jdkfile" => "./.jdkfile", "global-json-file" => "./global.json" }],
   ["static-metadata-images-bake-file", "docker/metadata-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "images" => "ghcr.io/awkronos/app", "bake-file" => "./docker-bake.hcl" }],
-  ["static-buildx-endpoint", "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "endpoint" => "docker-container" }]
+  ["static-buildx-endpoint", "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "endpoint" => "docker-container" }],
+  ["static-package-json-file", "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", { "package-json-file" => "./package.json" }],
+  ["runner-temp-cache-local-path", "pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1", { "cache_local_path" => "${{ runner.temp }}/pnpm-cache" }],
+  ["static-version-file", "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", { "version-file" => ".python-version" }],
+  ["static-settings-path", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", { "settings-path" => "./settings.xml" }],
+  ["runner-temp-cache-directory", "actions/setup-dotnet@0057852bfaa89a56745cba8c7296529d2fc39830", { "cache-directory" => "${{ runner.temp }}/nuget-cache" }],
+  ["static-source-url", "actions/setup-dotnet@0057852bfaa89a56745cba8c7296529d2fc39830", { "source-url" => "https://api.nuget.org/v3/index.json" }],
+  ["static-github-api-url", "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", { "github-api-url" => "https://api.github.com" }],
+  ["static-release-files", "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", { "files" => "dist/*.tar.gz" }],
+  ["static-asset-path", "actions/upload-release-asset@0057852bfaa89a56745cba8c7296529d2fc39830", { "asset_path" => "./dist/app.tar.gz" }],
+  ["static-artifact-name-pattern", "actions/download-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", { "name" => "build-output", "pattern" => "build-*", "repository" => "awkronos/example", "run-id" => "1234567890" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -3200,6 +3256,160 @@ assert_true(
     "with: endpoint must not interpolate unvalidated ${{ }} expressions"
   ],
   [
+    "setup-node-package-json-file-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node.js", "uses" => "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", "with" => { "package-json-file" => "${{ inputs.package-json-file }}" } }]
+        )
+      }
+    ),
+    "with: package-json-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-node-package-json-file-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node.js", "uses" => "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", "with" => { "Package-JSON-File" => "${{ inputs.pkg }}" } }]
+        )
+      }
+    ),
+    "with: package-json-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "pnpm-cache-local-path-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup pnpm", "uses" => "pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1", "with" => { "cache_local_path" => "${{ inputs.pnpm-cache }}" } }]
+        )
+      }
+    ),
+    "with: cache_local_path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-uv-version-file-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Install uv", "uses" => "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "with" => { "version-file" => "${{ inputs.version-file }}" } }]
+        )
+      }
+    ),
+    "with: version-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-java-settings-path-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Java", "uses" => "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "settings-path" => "${{ inputs.settings-path }}" } }]
+        )
+      }
+    ),
+    "with: settings-path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-dotnet-cache-directory-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup .NET", "uses" => "actions/setup-dotnet@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "cache-directory" => "${{ inputs.cache-directory }}" } }]
+        )
+      }
+    ),
+    "with: cache-directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-dotnet-source-url-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup .NET", "uses" => "actions/setup-dotnet@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "source-url" => "${{ inputs.source-url }}" } }]
+        )
+      }
+    ),
+    "with: source-url must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "app-token-github-api-url-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "App token", "uses" => "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "github-api-url" => "${{ inputs.api-url }}" } }]
+        )
+      }
+    ),
+    "with: github-api-url must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "gh-release-files-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Release", "uses" => "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "files" => "${{ inputs.release-files }}" } }]
+        )
+      }
+    ),
+    "with: files must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "upload-release-asset-path-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Upload asset", "uses" => "actions/upload-release-asset@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "asset_path" => "${{ inputs.asset-path }}" } }]
+        )
+      }
+    ),
+    "with: asset_path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "download-artifact-name-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Download artifact", "uses" => "actions/download-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "name" => "${{ inputs.artifact-name }}" } }]
+        )
+      }
+    ),
+    "with: name must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "download-artifact-pattern-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Download artifact", "uses" => "actions/download-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "pattern" => "${{ inputs.artifact-pattern }}" } }]
+        )
+      }
+    ),
+    "with: pattern must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "download-artifact-repository-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Download artifact", "uses" => "actions/download-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "repository" => "${{ inputs.artifact-repository }}" } }]
+        )
+      }
+    ),
+    "with: repository must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "download-artifact-run-id-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Download artifact", "uses" => "actions/download-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "run-id" => "${{ inputs.artifact-run-id }}" } }]
+        )
+      }
+    ),
+    "with: run-id must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
     "job-with-tags-inputs-interpolation",
     valid_template_fixture.merge(
       "jobs" => {
@@ -3234,6 +3444,15 @@ assert_true(
       }
     ),
     "with: images must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-cache-local-path-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "cache_local_path" => "${{ inputs.pnpm-cache }}" } }
+      }
+    ),
+    "with: cache_local_path must not interpolate unvalidated ${{ }} expressions"
   ],
   [
     "checkout-ssh-known-hosts-literal",
@@ -4717,6 +4936,15 @@ assert_true(
       )
     ),
     "with: images must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-gh-release-files-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Release", "uses" => "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "files" => "${{ inputs.release-files }}" } }]
+      )
+    ),
+    "with: files must not interpolate unvalidated ${{ }} expressions"
   ],
   [
     "composite-checkout-ssh-known-hosts-literal",
