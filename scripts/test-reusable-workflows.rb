@@ -895,8 +895,36 @@ end
 # pull the scanner performs on the shared self-hosted pool.
 # Both now hold to the same presence ban; keys stay matched
 # case-insensitively and the shared function already covers
-# job-level reusable-call with: and composite steps. Static
-# non-credential with: wiring stays legitimate -- a bare `username:`
+# job-level reusable-call with: and composite steps. The
+# separator twins are the same hole one spelling over again, and
+# they were only ever added one at a time (registry_credentials,
+# github_token, credentials_json, workload_identity_provider,
+# service_account, access_token_scopes, access_token_subject,
+# id_token_audience): the runner resolves `with:` names to
+# INPUT_* / action-input lookups regardless of hyphen vs underscore
+# (the already-gated package_json_file/package-json-file and
+# cache_local_path/cache-local-path twins prove the two spellings
+# reach the same hand-off), so every remaining twin passed this
+# audit with zero errors while the runner received the same
+# caller-supplied credential material unscreened --
+# `ssh_private_key: ${{ inputs.ssh-private-key }}` on an SSH agent,
+# `service-account: ${{ inputs.service-account }}` or
+# `credentials-json: ${{ inputs.credentials-json }}` on
+# google-github-actions/auth, `role_to_assume:` on
+# configure-aws-credentials, `app_private_key:` and
+# `registry_password:` and `branch_token:` and their hyphen twins
+# one input name over from the gated spellings. The gate
+# therefore derives each twin mechanically from the listed
+# spellings (hyphen->underscore and underscore->hyphen) instead
+# of lagging one twin per change, so every separator variant of a
+# credential key is held to the same presence ban; keys stay
+# matched case-insensitively and the shared function already
+# covers job-level reusable-call with: and composite steps.
+# Matches stay exact after downcasing, never substring or prefix
+# matches, so longer non-credential names (`token-count:`,
+# `service-account-name:`, `gpg-private-key-name:`) stay
+# legitimate. Static non-credential with: wiring stays legitimate
+# -- a bare `username:`
 # or `server-username:` (no secret
 # beside it), setup-java's `gpg-private-key-name:` (the keyring entry
 # name, not material), configure-aws-credentials' `aws-region:` (a
@@ -916,7 +944,7 @@ end
 # because their own dedicated block below already bans
 # token:/ssh-key: with checkout-specific messages (and gains
 # ssh-known-hosts:/github-server-url: in this same change).
-CREDENTIAL_MATERIAL_WITH_KEYS = %w[
+CREDENTIAL_MATERIAL_WITH_KEYS_BASE = %w[
   token github-token ssh-key ssh-known-hosts password
   credentials access-token api-key client-secret
   aws-access-key-id aws-secret-access-key aws-session-token
@@ -932,6 +960,13 @@ CREDENTIAL_MATERIAL_WITH_KEYS = %w[
   app-private-key github_token branch-token
   registry-credentials registry_credentials
 ].freeze
+# Separator twins (see above): every hyphen/underscore variant of a
+# credential key below resolves to the same INPUT_* hand-off, so the
+# twins are included mechanically rather than enumerated one at a time.
+CREDENTIAL_MATERIAL_WITH_KEYS = (
+  CREDENTIAL_MATERIAL_WITH_KEYS_BASE +
+  CREDENTIAL_MATERIAL_WITH_KEYS_BASE.flat_map { |k| [k.gsub("-", "_"), k.gsub("_", "-")] }.uniq
+).freeze
 
 # create-github-app-token's `permission-*` input family (see above):
 # every input whose name starts with this prefix selects a token
@@ -2606,7 +2641,8 @@ end
   ["github-script-static-script-ok", "actions/github-script@0057852bfaa89a56745cba8c7296529d2fc39830", { "script" => "const issues = await github.rest.issues.listForRepo({ owner: context.repo.owner, repo: context.repo.repo });\nconsole.log(issues.data.length);\n" }],
   ["non-github-script-script-key-out-of-scope", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", { "script" => "${{ inputs.script }}" }],
   ["docker-login-username-only-ok", "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "registry" => "ghcr.io", "username" => "ci" }],
-  ["setup-java-server-username-only-ok", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", { "server-username" => "ci", "gpg-private-key-name" => "ci-signing-key" }]
+  ["setup-java-server-username-only-ok", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", { "server-username" => "ci", "gpg-private-key-name" => "ci-signing-key" }],
+  ["non-credential-similar-name-ok", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", { "token-count" => "1", "service-account-name" => "ci" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -6698,6 +6734,59 @@ assert_true(
     "must not specify credential-material with: registry-credentials:"
   ],
   [
+    "ssh-agent-private-key-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "SSH", "uses" => "webfactory/ssh-agent@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "ssh_private_key" => "${{ inputs.ssh-private-key }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: ssh_private_key:"
+  ],
+  [
+    "ssh-agent-private-key-underscore-twin-static",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "SSH", "uses" => "webfactory/ssh-agent@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "SSH_PRIVATE_KEY" => "-----BEGIN OPENSSH PRIVATE KEY-----" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: ssh_private_key:"
+  ],
+  [
+    "gcp-service-account-hyphen-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Auth", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "service-account" => "${{ inputs.service-account }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: service-account:"
+  ],
+  [
+    "gcp-credentials-json-hyphen-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Auth", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "credentials-json" => "${{ inputs.credentials-json }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: credentials-json:"
+  ],
+  [
+    "job-with-role-to-assume-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "role_to_assume" => "${{ inputs.role-to-assume }}" } }
+      }
+    ),
+    "must not specify credential-material with: role_to_assume:"
+  ],
+  [
     "checkout-case-variant-persist-credentials-true",
     valid_template_fixture.merge(
       "jobs" => {
@@ -8071,6 +8160,15 @@ assert_true(
       )
     ),
     "must not specify credential-material with: registry-credentials:"
+  ],
+  [
+    "composite-ssh-agent-private-key-underscore-twin",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "SSH", "uses" => "webfactory/ssh-agent@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "ssh_private_key" => "${{ inputs.ssh-private-key }}" } }]
+      )
+    ),
+    "must not specify credential-material with: ssh_private_key:"
   ],
   [
     "composite-checkout-case-variant-persist-credentials-true",
