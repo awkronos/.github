@@ -39,6 +39,38 @@ def workflow_inputs(doc)
   workflow_on(doc).fetch("workflow_call").fetch("inputs")
 end
 
+# Structural (workflow/job/step/action) keys are matched by GitHub Actions
+# case-insensitively, but every gate below looked them up case-sensitively.
+# A template spelling `Container:`, `Uses:`, `Steps:`, `Concurrency:`,
+# `Env:` or `Run:` therefore executed unpinned images, unpinned actions,
+# main-cancelling concurrency and unscreened interpolation while this
+# audit saw none of those keys. Case-variant structural keys are now
+# rejected outright. Only structural levels are checked: keys inside
+# `env:` (var names), `with:` (action input names) and `on:` input
+# definitions keep their legitimate casing.
+WORKFLOW_STRUCTURAL_KEYS = %w[on env permissions concurrency jobs name defaults].freeze
+JOB_STRUCTURAL_KEYS = %w[
+  permissions concurrency uses env container services steps runs-on strategy
+  needs defaults timeout-minutes if name environment outputs secrets with
+  continue-on-error
+].freeze
+STEP_STRUCTURAL_KEYS = %w[
+  uses run env with name id if shell working-directory continue-on-error
+  timeout-minutes
+].freeze
+COMPOSITE_STRUCTURAL_KEYS = %w[name description runs inputs outputs branding].freeze
+COMPOSITE_RUNS_STRUCTURAL_KEYS = %w[using steps pre post main image args entrypoint].freeze
+
+def case_variant_errors(label, node, canonical, context)
+  return [] unless node.is_a?(Hash)
+
+  node.keys.filter_map do |key|
+    next unless key.is_a?(String) && canonical.include?(key.downcase) && key != key.downcase
+
+    "#{label}: #{context} key #{key.inspect} must use canonical lowercase #{key.downcase.inspect} (case-variant structural keys bypass the case-sensitive audit gates)"
+  end
+end
+
 def collect_strings(node, out = [])
   case node
   when String
@@ -61,6 +93,8 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
   unless data.is_a?(Hash)
     return ["#{label}: workflow YAML did not parse as a mapping"]
   end
+
+  errors.concat(case_variant_errors(label, data, WORKFLOW_STRUCTURAL_KEYS, "workflow"))
 
   if require_workflow_call
     on_cfg = data["on"] || data[true]
@@ -106,6 +140,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
     errors << "#{label}: must define at least one job"
   else
     jobs.each do |job_id, job|
+      errors.concat(case_variant_errors(label, job, JOB_STRUCTURAL_KEYS, "job #{job_id}"))
       if job["permissions"] != { "contents" => "read" }
         errors << "#{label}: job #{job_id} must declare permissions {contents: read}"
       end
@@ -158,6 +193,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       end
       steps = job["steps"].to_a
       steps.each do |step|
+        errors.concat(case_variant_errors(label, step, STEP_STRUCTURAL_KEYS, "step #{step["name"].inspect}"))
         if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
           errors << "#{label}: step #{step["name"].inspect} must pin uses to 40-hex SHA, got #{step["uses"].inspect}"
         end
@@ -217,6 +253,8 @@ def audit_composite_action_doc(label, data)
   unless data.is_a?(Hash)
     return ["#{label}: composite action YAML did not parse as a mapping"]
   end
+  errors.concat(case_variant_errors(label, data, COMPOSITE_STRUCTURAL_KEYS, "composite action"))
+  errors.concat(case_variant_errors(label, data["runs"], COMPOSITE_RUNS_STRUCTURAL_KEYS, "runs"))
   if collect_strings(data).any? { |s| s.match?(HOSTED_RUNNER_RE) }
     errors << "#{label}: must not contain hosted-runner references"
   end
@@ -225,6 +263,7 @@ def audit_composite_action_doc(label, data)
     errors << "#{label}: composite action must declare steps"
   end
   steps.each do |step|
+    errors.concat(case_variant_errors(label, step, STEP_STRUCTURAL_KEYS, "step #{step["name"].inspect}"))
     if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
       errors << "#{label}: step #{step["name"].inspect} must pin action to 40-hex SHA, got #{step["uses"].inspect}"
     end
@@ -353,6 +392,25 @@ assert_true(
     require_workflow_call: false
   ).empty?,
   "env indirection on a run: step must pass audit_workflow_or_template_doc"
+)
+
+# Uppercase env var NAMES (keys inside an `env:` mapping) are legitimate and
+# must not be mistaken for case-variant structural keys.
+assert_true(
+  audit_workflow_or_template_doc(
+    "uppercase-env-var-names-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Check", "env" => { "RUN" => "1", "USES" => "x" }, "run" => "bash --noprofile --norc -eo pipefail -c \"true\"" }
+          ]
+        )
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "uppercase env var names inside env: must pass audit_workflow_or_template_doc"
 )
 
 # Job-level concurrency that is itself SHA-keyed with non-cancelling main is compliant.
@@ -635,6 +693,103 @@ assert_true(
       }
     ),
     "env must not interpolate unvalidated ${{ }} expressions on an action (uses:) step"
+  ],
+  [
+    "step-uses-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Bad", "Uses" => "evil/action@v1" }
+          ]
+        )
+      }
+    ),
+    "must use canonical lowercase"
+  ],
+  [
+    "step-run-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Bad", "Run" => "echo ${{ inputs.cmd }}" }
+          ]
+        )
+      }
+    ),
+    "must use canonical lowercase"
+  ],
+  [
+    "job-container-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "Container" => { "image" => "evil/image:latest" }
+        )
+      }
+    ),
+    "must use canonical lowercase"
+  ],
+  [
+    "job-services-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "Services" => { "db" => { "image" => "evil/db:latest" } }
+        )
+      }
+    ),
+    "must use canonical lowercase"
+  ],
+  [
+    "job-concurrency-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "Concurrency" => { "group" => "ci-${{ github.ref }}", "cancel-in-progress" => true }
+        )
+      }
+    ),
+    "must use canonical lowercase"
+  ],
+  [
+    "job-env-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "Env" => { "FOO" => "${{ inputs.cmd }}" }
+        )
+      }
+    ),
+    "must use canonical lowercase"
+  ],
+  [
+    "job-uses-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "Uses" => "evil/repo/.github/workflows/ci.yml@main" }
+      }
+    ),
+    "must use canonical lowercase"
+  ],
+  [
+    "job-steps-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "Steps" => [
+            { "name" => "Bad", "run" => "echo pwned" }
+          ]
+        )
+      }
+    ),
+    "must use canonical lowercase"
+  ],
+  [
+    "top-level-env-case-variant",
+    valid_template_fixture.merge("Env" => { "FOO" => "${{ inputs.cmd }}" }),
+    "must use canonical lowercase"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -730,6 +885,24 @@ assert_true(
       )
     ),
     "env must not interpolate unvalidated ${{ }} expressions on an action (uses:) step"
+  ],
+  [
+    "composite-step-uses-case-variant",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Bad", "Uses" => "evil/action@v1" }]
+      )
+    ),
+    "must use canonical lowercase"
+  ],
+  [
+    "composite-step-run-case-variant",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Bad", "Run" => "echo ${{ inputs.cmd }}" }]
+      )
+    ),
+    "must use canonical lowercase"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
