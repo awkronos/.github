@@ -517,7 +517,7 @@ end
 # `credentials:`, `access-token:`, `api-key:`, `client-secret:`,
 # `aws-access-key-id:`/`aws-secret-access-key:`/`aws-session-token:`,
 # `ssh-private-key:`/`private-key:`, `secrets:`/`secret-envs:`/`ssh:`,
-# `github-pat:`/`token-setup-trivy:`/`registry-password:`)
+# `github-pat:`/`token-setup-trivy:`/`registry-password:`/`app-private-key:`)
 # are the same pre-action hole one
 # field over from the destination gate above: the action writes the
 # material to the runner (setup-node writes its token into .npmrc for
@@ -672,6 +672,19 @@ end
 # credential material unscreened. All three now hold to the same
 # presence ban; keys stay matched case-insensitively and the shared
 # function already covers job-level reusable-call with: and
+# composite steps. The app private key is the same hole one input
+# name over again, with a longer-lived payload: actions/create-
+# github-app-token's `app-private-key:` is the PEM private key of
+# the GitHub App whose installation token the action mints -- the
+# `app-` prefixed neighbour of the already-gated `private-key:`,
+# one input name over from the already-gated `app-id:` on the same
+# action. `app-private-key: ${{ inputs.key }}` passed this audit
+# with zero errors while the runner received the App's long-lived
+# private key unscreened -- a key that mints installation tokens
+# far beyond the run, unlike the short-lived session credentials
+# every other action above handles. It now holds to the same
+# presence ban; keys stay matched case-insensitively and the shared
+# function already covers job-level reusable-call with: and
 # composite steps. Static non-credential with: wiring stays
 # legitimate -- a bare `username:` or `server-username:` (no secret
 # beside it), setup-java's `gpg-private-key-name:` (the keyring entry
@@ -705,6 +718,7 @@ CREDENTIAL_MATERIAL_WITH_KEYS = %w[
   access_token_subject id_token_audience auth-type
   repositories enterprise registry-auth scope
   github-pat token-setup-trivy registry-password
+  app-private-key
 ].freeze
 
 # create-github-app-token's `permission-*` input family (see above):
@@ -1222,7 +1236,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         # access_token_scopes:/access_token_subject:/id_token_audience:/
         # auth-type:/repositories:/enterprise:/registry-auth:/scope:/
         # github-pat:/token-setup-trivy:/registry-password:/
-        # permission-* family)
+        # app-private-key:/permission-* family)
         # input forwards caller-supplied credential material to the callee
         # (which declares it as an input and may write it to the runner --
         # .npmrc, git config, docker client config -- before any validating
@@ -5312,6 +5326,48 @@ assert_true(
       }
     ),
     "must not specify credential-material with: github-pat:"
+  ],
+  [
+    "app-token-private-key-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "App token", "uses" => "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "app-private-key" => "${{ inputs.app-private-key }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: app-private-key:"
+  ],
+  [
+    "app-token-private-key-static",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "App token", "uses" => "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "app-private-key" => "-----BEGIN PRIVATE KEY-----MIIEvQIBADANBg" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: app-private-key:"
+  ],
+  [
+    "app-token-private-key-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "App token", "uses" => "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "APP-PRIVATE-KEY" => "${{ inputs.app-private-key }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: app-private-key:"
+  ],
+  [
+    "job-with-app-private-key-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "app-private-key" => "${{ inputs.app-private-key }}" } }
+      }
+    ),
+    "must not specify credential-material with: app-private-key:"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -6580,6 +6636,15 @@ assert_true(
       )
     ),
     "must not specify credential-material with: registry-password:"
+  ],
+  [
+    "composite-app-token-private-key-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "App token", "uses" => "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "app-private-key" => "${{ inputs.app-private-key }}" } }]
+      )
+    ),
+    "must not specify credential-material with: app-private-key:"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
