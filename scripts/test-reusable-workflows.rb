@@ -1295,12 +1295,52 @@ def outputs_secret_reference_errors(label, outputs_node, context)
   end
 end
 
+# Defined-output definitions (`on.workflow_call.outputs.<name>` and
+# composite `outputs.<name>`) carry their published value under the
+# structural `value:` key, and the `on.workflow_call` mapping itself
+# carries `inputs:`/`secrets:`/`outputs:` structurally -- yet neither
+# level was in any case-variant list, and the secrets scan above read
+# both levels by exact lowercase key (`output_def["value"]`,
+# `workflow_call["outputs"]`). A template spelling
+# `outputs: {token: {Value: "${{ secrets.TOKEN }}"}}` (or
+# `Outputs:` one level up, at workflow_call or composite level) therefore
+# published a masked secret to the caller / calling job with zero
+# errors while this audit saw no `value` at all -- the exact plaintext
+# secrets channel the scan exists to close, through a case-variant
+# structural key the exact-key read cannot see, the same class already
+# closed for strategy/concurrency/defaults subkeys. The structural
+# keys are therefore rejected in non-canonical case outright, and the
+# scan below additionally reads `value:`/`outputs:` case-insensitively
+# as defence in depth, so a case-variant secrets value is reported as
+# the secrets leak it is, not merely as a casing slip. Output names
+# themselves are user keys and keep their casing, like env var names.
+WORKFLOW_CALL_STRUCTURAL_KEYS = %w[inputs secrets outputs].freeze
+OUTPUT_DEFINITION_STRUCTURAL_KEYS = %w[value description].freeze
+
+def outputs_node_case_insensitive(node)
+  return nil unless node.is_a?(Hash)
+
+  pair = node.find { |key, _value| key.to_s.downcase == "outputs" }
+  pair ? pair[1] : nil
+end
+
+def defined_output_definition_case_variant_errors(label, outputs_node, context)
+  return [] unless outputs_node.is_a?(Hash)
+
+  outputs_node.flat_map do |output_name, output_def|
+    case_variant_errors(label, output_def, OUTPUT_DEFINITION_STRUCTURAL_KEYS, "#{context} outputs #{output_name.inspect}")
+  end
+end
+
 def defined_outputs_secret_reference_errors(label, outputs_node, context)
   return [] unless outputs_node.is_a?(Hash)
 
   outputs_node.filter_map do |output_name, output_def|
-    next unless output_def.is_a?(Hash) && output_def.key?("value")
-    next unless collect_strings(output_def["value"]).any? { |s| s.match?(SECRET_CONTEXT_REFERENCE_RE) }
+    next unless output_def.is_a?(Hash)
+
+    value_pair = output_def.find { |key, _value| key.to_s.downcase == "value" }
+    next unless value_pair
+    next unless collect_strings(value_pair[1]).any? { |s| s.match?(SECRET_CONTEXT_REFERENCE_RE) }
 
     "#{label}: #{context} outputs #{output_name.inspect} must not reference secrets context (publishing a masked secret or github.token into a plaintext output exposes it to every dependent job and to the workflow caller, bypassing masking and the secrets: channel)"
   end
@@ -1333,7 +1373,11 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
   # the caller with no masking and no validating run script in scope.
   workflow_call_cfg = (data["on"] || data[true])
   if workflow_call_cfg.is_a?(Hash) && workflow_call_cfg["workflow_call"].is_a?(Hash)
-    errors.concat(defined_outputs_secret_reference_errors(label, workflow_call_cfg["workflow_call"]["outputs"], "workflow_call"))
+    workflow_call_node = workflow_call_cfg["workflow_call"]
+    workflow_call_outputs = outputs_node_case_insensitive(workflow_call_node)
+    errors.concat(case_variant_errors(label, workflow_call_node, WORKFLOW_CALL_STRUCTURAL_KEYS, "workflow_call"))
+    errors.concat(defined_output_definition_case_variant_errors(label, workflow_call_outputs, "workflow_call"))
+    errors.concat(defined_outputs_secret_reference_errors(label, workflow_call_outputs, "workflow_call"))
   end
 
   if data["permissions"] != { "contents" => "read" }
@@ -1799,7 +1843,9 @@ def audit_composite_action_doc(label, data)
   # Composite outputs publish evaluated values to every calling job,
   # so a value referencing secrets context is the same plaintext
   # secrets channel as job outputs in workflows, one level down.
-  errors.concat(defined_outputs_secret_reference_errors(label, data["outputs"], "composite action"))
+  composite_outputs = outputs_node_case_insensitive(data)
+  errors.concat(defined_output_definition_case_variant_errors(label, composite_outputs, "composite action"))
+  errors.concat(defined_outputs_secret_reference_errors(label, composite_outputs, "composite action"))
   steps = data.dig("runs", "steps").to_a
   if steps.empty?
     errors << "#{label}: composite action must declare steps"
@@ -3404,6 +3450,39 @@ assert_true(
       "on" => {
         "workflow_call" => {
           "outputs" => { "token" => { "description" => "Published token", "value" => "${{ secrets.TOKEN }}" } }
+        }
+      }
+    ),
+    "must not reference secrets context"
+  ],
+  [
+    "workflow-call-outputs-case-variant-value-secrets-value",
+    valid_template_fixture.merge(
+      "on" => {
+        "workflow_call" => {
+          "outputs" => { "token" => { "description" => "Published token", "Value" => "${{ secrets.TOKEN }}" } }
+        }
+      }
+    ),
+    "must not reference secrets context"
+  ],
+  [
+    "workflow-call-outputs-case-variant-value-static-value",
+    valid_template_fixture.merge(
+      "on" => {
+        "workflow_call" => {
+          "outputs" => { "token" => { "description" => "Published token", "Value" => "${{ jobs.verify.outputs.token }}" } }
+        }
+      }
+    ),
+    "must use canonical lowercase"
+  ],
+  [
+    "workflow-call-outputs-case-variant-outputs-key-secrets-value",
+    valid_template_fixture.merge(
+      "on" => {
+        "workflow_call" => {
+          "Outputs" => { "token" => { "description" => "Published token", "value" => "${{ secrets.TOKEN }}" } }
         }
       }
     ),
@@ -7819,6 +7898,27 @@ assert_true(
       "outputs" => { "token" => { "description" => "Published token", "value" => "${{ github.token }}" } }
     ),
     "must not reference secrets context"
+  ],
+  [
+    "composite-outputs-case-variant-value-secrets-value",
+    valid_composite_fixture.merge(
+      "outputs" => { "token" => { "description" => "Published token", "Value" => "${{ secrets.TOKEN }}" } }
+    ),
+    "must not reference secrets context"
+  ],
+  [
+    "composite-outputs-case-variant-value-github-token-value",
+    valid_composite_fixture.merge(
+      "outputs" => { "token" => { "description" => "Published token", "VALUE" => "${{ github.token }}" } }
+    ),
+    "must not reference secrets context"
+  ],
+  [
+    "composite-outputs-case-variant-value-static-value",
+    valid_composite_fixture.merge(
+      "outputs" => { "token" => { "description" => "Published token", "Value" => "${{ steps.build.outputs.version }}" } }
+    ),
+    "must use canonical lowercase"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
