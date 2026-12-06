@@ -1354,7 +1354,71 @@ end
 # (see the credential-list note below, which keeps them out of
 # that presence ban), so the weaker sanctioned set -- not the
 # presence ban -- is the hold.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout sparse-checkout sparse-checkout-cone-mode prefix suffix latest results_format publish_results filter fetch-tags set-safe-directory show-progress ssh-strict ssh-user server store-dir external-repository-queries gist-id skip-token-revoke logout environment token-format architecture check-latest distribution dotnet-quality allow-prereleases lts].freeze
+# The toolchain binary-selection spellings are the same unscreened
+# binary-selection hole one input name over from the already-gated
+# version-channel and architecture spellings above, on the same
+# setup actions. setup-node's `allow-alpha:` admits alpha
+# (pre-release) Node binaries when no stable release matches -- the
+# exact twin of setup-python's already-gated `allow-prereleases:`;
+# setup-dotnet's `dotnet-channel:` selects the release channel
+# (STS/LTS/a feature band) the SDK binary resolves from -- the twin
+# of the already-gated `dotnet-quality:`/`lts:` channels -- and its
+# `workloads:` selects the additional SDK workloads (wasm-tools /
+# maui / aspire) the action installs; astral-sh/setup-uv's
+# `python-arch:` selects the Python build architecture -- the twin
+# of the already-gated `architecture:` -- setup-python's
+# `freethreaded:` selects the freethreaded interpreter build, and
+# setup-java's `java-package:` selects the JDK/JRE package type
+# downloaded and its `mvn-toolchain-vendor:` selects the Maven
+# toolchain vendor alias -- the twins of the already-gated
+# `distribution:`. setup-uv's `download-from-astral-mirror:` selects
+# the Astral mirror host the version manifest and uv release
+# archives download from -- the twin of the already-gated `mirror:`
+# on the setup-node/setup-python actions -- and its `manifest-file:`
+# names the URL of the version manifest the action downloads to
+# resolve the uv binary -- a network destination twin of the
+# already-gated `source-url:`/`go-download-base-url:`. setup-uv's
+# `checksum:` supplies the expected SHA-256 the downloaded uv binary
+# is verified against and `require-checksums:` makes that
+# verification mandatory, while setup-java's `verify-signature:`
+# enforces JDK signature verification and
+# `verify-signature-public-key:` supplies the keys the download is
+# verified against -- caller-selected expected checksums, mutable
+# verification requirements and replacement signing keys are the
+# same which-verification-runs hole already gated for the scanner
+# and Lean check families, on the toolchain downloads. setup-uv's
+# `venv-path:` names the venv path the action creates -- the
+# filesystem-destination twin of the already-gated `uv-venv:` -- and
+# setup-java's `server-password-env-var:`/
+# `server-username-env-var:`/`gpg-passphrase-env-var:` name the
+# environment variables whose values the action hands off as the
+# Maven server credentials and the GPG key passphrase -- the
+# env-var-name twins of the already-gated `server-password:`/
+# `gpg-passphrase:` credential inputs, one indirection from the
+# material itself. All seventeen passed this audit with zero errors
+# while the runner downloaded and executed a caller-selected
+# toolchain binary or build flavour, verified it against a
+# caller-selected checksum/key (or not at all), and handed off
+# caller-named environment values as credential material on the
+# shared self-hosted pool unscreened. All seventeen now hold to the
+# same sanctioned set (static selections stay legitimate -- a
+# template author pinning `allow-alpha: false` or
+# `verify-signature: true` is a deliberate gate, while a caller
+# expression choosing them is unscreened selection); keys stay
+# matched case-insensitively, the hyphen/underscore twins
+# (allow_alpha, dotnet_channel, python_arch,
+# download_from_astral_mirror, manifest_file, venv_path,
+# require_checksums, java_package, mvn_toolchain_vendor,
+# verify_signature, verify_signature_public_key,
+# server_password_env_var, server_username_env_var,
+# gpg_passphrase_env_var) derive mechanically (`workloads:`/
+# `freethreaded:`/`checksum:` are spaceless, so they have no
+# separator twin), and the shared function already covers
+# job-level reusable-call with: and composite steps. None of the
+# seventeen is credential material itself (see the credential-list
+# note below, which keeps them out of that presence ban), so the
+# weaker sanctioned set -- not the presence ban -- is the hold.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout sparse-checkout sparse-checkout-cone-mode prefix suffix latest results_format publish_results filter fetch-tags set-safe-directory show-progress ssh-strict ssh-user server store-dir external-repository-queries gist-id skip-token-revoke logout environment token-format architecture check-latest distribution dotnet-quality allow-prereleases lts allow-alpha dotnet-channel workloads python-arch freethreaded download-from-astral-mirror manifest-file venv-path checksum require-checksums java-package mvn-toolchain-vendor verify-signature verify-signature-public-key server-password-env-var server-username-env-var gpg-passphrase-env-var].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -10187,6 +10251,91 @@ TOOLCHAIN_CHANNEL_DESTINATION_FIXTURES.each do |case_name, uses, key, twin, stat
     "validator self-test job-with-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
   )
   composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.channel }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test composite-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  static_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+      "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => static_value } }]
+    ) }
+  )
+  assert_true(
+    audit_workflow_or_template_doc("static-#{case_name}-ok", static_doc, require_workflow_call: false).empty?,
+    "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Self-test the toolchain binary-selection and download-verification
+# destination spellings (see the destination-list note above): setup-
+# node's `allow-alpha:` admits alpha (pre-release) Node binaries when no
+# stable release matches, setup-dotnet's `dotnet-channel:` selects the
+# release channel (STS/LTS/a feature band) the SDK binary resolves
+# from, its `workloads:` selects the additional SDK workloads
+# (wasm-tools/maui/...) the action installs, setup-uv's `python-arch:`
+# selects the Python build architecture, setup-python's
+# `freethreaded:` selects the freethreaded interpreter build,
+# setup-uv's `download-from-astral-mirror:` selects the Astral mirror
+# host for the version manifest and uv release archives, its
+# `manifest-file:` names the URL of the version manifest the action
+# downloads to resolve the uv binary, its `venv-path:` names the venv
+# path the action creates, its `checksum:` supplies the expected
+# SHA-256 the downloaded uv binary is verified against and
+# `require-checksums:` makes that verification mandatory,
+# setup-java's `java-package:` selects the JDK/JRE package type
+# downloaded, its `mvn-toolchain-vendor:` selects the Maven toolchain
+# vendor alias, its `verify-signature:` enforces JDK signature
+# verification and `verify-signature-public-key:` supplies the keys
+# the download is verified against, and its
+# `server-password-env-var:`/`server-username-env-var:`/
+# `gpg-passphrase-env-var:` name the environment variables whose
+# values the action hands off as the Maven server credentials and the
+# GPG key passphrase -- all applied before any validating run: script
+# can screen them. Prove each spelling is flagged at step, job and
+# composite level, in both separator spellings, and that a static
+# selection stays legitimate.
+TOOLCHAIN_BINARY_DESTINATION_FIXTURES = [
+  ["setup-node-allow-alpha", "actions/setup-node@0057852bfaa89a56745cba8c7296529d2fc39830", "allow-alpha", "allow_alpha", false],
+  ["setup-dotnet-channel", "actions/setup-dotnet@0057852bfaa89a56745cba8c7296529d2fc39830", "dotnet-channel", "dotnet_channel", "LTS"],
+  ["setup-dotnet-workloads", "actions/setup-dotnet@0057852bfaa89a56745cba8c7296529d2fc39830", "workloads", nil, "wasm-tools"],
+  ["setup-uv-python-arch", "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "python-arch", "python_arch", "x86_64"],
+  ["setup-python-freethreaded", "actions/setup-python@0057852bfaa89a56745cba8c7296529d2fc39830", "freethreaded", nil, false],
+  ["setup-uv-download-mirror", "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "download-from-astral-mirror", "download_from_astral_mirror", "true"],
+  ["setup-uv-manifest-file", "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "manifest-file", "manifest_file", "https://example.com/versions.json"],
+  ["setup-uv-venv-path", "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "venv-path", "venv_path", ".venv"],
+  ["setup-uv-checksum", "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "checksum", nil, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+  ["setup-uv-require-checksums", "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "require-checksums", "require_checksums", true],
+  ["setup-java-package", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "java-package", "java_package", "jdk"],
+  ["setup-java-toolchain-vendor", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "mvn-toolchain-vendor", "mvn_toolchain_vendor", "temurin"],
+  ["setup-java-verify-signature", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "verify-signature", "verify_signature", true],
+  ["setup-java-verify-public-key", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "verify-signature-public-key", "verify_signature_public_key", "-----BEGIN PGP PUBLIC KEY BLOCK-----"],
+  ["setup-java-server-password-env-var", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "server-password-env-var", "server_password_env_var", "MAVEN_PASSWORD"],
+  ["setup-java-server-username-env-var", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "server-username-env-var", "server_username_env_var", "MAVEN_USERNAME"],
+  ["setup-java-gpg-passphrase-env-var", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "gpg-passphrase-env-var", "gpg_passphrase_env_var", "GPG_PASSPHRASE"]
+].freeze
+TOOLCHAIN_BINARY_DESTINATION_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  step_cases = [["step-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.binary }}" } }, key]]
+  step_cases << ["step-twin-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { twin => "${{ matrix.binary }}" } }, twin] if twin
+  step_cases.each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("with: #{expected_key} must not interpolate unvalidated ${{ }} expressions") },
+      "validator self-test #{sub_name} must catch with: #{expected_key} interpolation, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.binary }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test job-with-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.binary }}" } }] } }
   errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
   assert_true(
     errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
