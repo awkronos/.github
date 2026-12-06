@@ -808,7 +808,34 @@ end
 # unscreened toolchain sourcing); the key stays matched
 # case-insensitively and the shared function already covers
 # job-level reusable-call with: and composite steps.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror].freeze
+# The signing-toolchain and SARIF-directory spellings are the same
+# toolchain-download / filesystem-destination holes one input name
+# over on two other pinned actions: sigstore/cosign-installer's
+# `cosign-release:` ("cosign release version to be installed",
+# including `main` for installing from the main branch) selects
+# the cosign binary the installer downloads and the runner then
+# executes -- the same download-and-execute class as the already-
+# gated `go-download-base-url:`/`mirror:` and the CodeQL `tools:`
+# bundle selection, one input name over from the already-gated
+# `install-dir:` on the same action (where that binary is
+# installed); and github/codeql-action/analyze's `output-dir:` is
+# "the path of the directory in which to save the SARIF results"
+# -- a filesystem destination one input name over from the
+# already-gated `sarif-file:`/`category:` result-delivery inputs
+# on the same action. Both passed this audit with zero errors
+# while the runner executed an unscreened signing-toolchain
+# binary, or wrote analysis results to a caller-selected
+# directory outside the job workspace on the shared self-hosted
+# pool. Both now hold to the same sanctioned set (static
+# selections stay legitimate; a template author pinning
+# `cosign-release: v3.1.5` or `output-dir: ../results` is a
+# deliberate gate, while a caller expression choosing it is
+# unscreened toolchain sourcing / result redirection); keys stay
+# matched case-insensitively, the underscore twins
+# (cosign_release, output_dir) derive mechanically, and the
+# shared function already covers job-level reusable-call with:
+# and composite steps.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -8085,6 +8112,175 @@ end
     "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
   )
 end
+
+# Self-test the toolchain-version and SARIF-directory with: inputs
+# (cosign-release, output-dir): `cosign-release:` names the cosign
+# release version the installer downloads and executes ("cosign
+# release version to be installed", including `main` for installing
+# from the main branch), one input name over from the already-gated
+# same-action `install-dir:` (where that binary is installed); and
+# `output-dir:` is the directory the CodeQL analyze step saves its
+# SARIF results to, one input name over from the already-gated
+# same-action `sarif-file:`/`category:` result-delivery inputs.
+# Both passed this audit with zero errors while the runner
+# downloaded and executed an unscreened signing-toolchain binary,
+# or wrote analysis results to a caller-selected directory outside
+# the job workspace on the shared self-hosted pool. Prove each
+# interpolation is flagged (step, job-level reusable-call and
+# composite shapes, case variants, underscore twins) and that
+# static selections stay green.
+[
+  [
+    "cosign-installer-cosign-release-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Install cosign", "uses" => "sigstore/cosign-installer@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "cosign-release" => "${{ inputs.cosign-release }}" } }]
+        )
+      }
+    ),
+    "with: cosign-release must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "cosign-installer-cosign-release-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Install cosign", "uses" => "sigstore/cosign-installer@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "COSIGN-RELEASE" => "${{ inputs.cosign-release }}" } }]
+        )
+      }
+    ),
+    "with: cosign-release must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "cosign-installer-cosign-release-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Install cosign", "uses" => "sigstore/cosign-installer@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "cosign_release" => "${{ inputs.cosign-release }}" } }]
+        )
+      }
+    ),
+    "with: cosign_release must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-cosign-release-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "cosign-release" => "${{ inputs.cosign-release }}" } }
+      }
+    ),
+    "with: cosign-release must not interpolate unvalidated ${{ }} expressions"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+[
+  [
+    "composite-cosign-installer-cosign-release-interpolated",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Install cosign", "uses" => "sigstore/cosign-installer@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "cosign-release" => "${{ inputs.cosign-release }}" } }] } },
+    "with: cosign-release must not interpolate unvalidated ${{ }} expressions"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_composite_action_doc(case_name, bad_doc)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+# A static cosign-release stays legitimate (the destination gate holds
+# the interpolated selection, not the input name's presence).
+assert_true(
+  audit_workflow_or_template_doc(
+    "static-cosign-installer-cosign-release-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Install cosign", "uses" => "sigstore/cosign-installer@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "cosign-release" => "v3.1.5", "install-dir" => "$HOME/.cosign" } }]
+        )
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "validator self-test static-cosign-installer-cosign-release-ok must pass audit_workflow_or_template_doc"
+)
+
+[
+  [
+    "codeql-analyze-output-dir-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Analyze", "uses" => "github/codeql-action/analyze@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "output-dir" => "${{ inputs.output-dir }}" } }]
+        )
+      }
+    ),
+    "with: output-dir must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-analyze-output-dir-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Analyze", "uses" => "github/codeql-action/analyze@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "output_dir" => "${{ inputs.output-dir }}" } }]
+        )
+      }
+    ),
+    "with: output_dir must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-output-dir-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "output-dir" => "${{ inputs.output-dir }}" } }
+      }
+    ),
+    "with: output-dir must not interpolate unvalidated ${{ }} expressions"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+[
+  [
+    "composite-codeql-analyze-output-dir-interpolated",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Analyze", "uses" => "github/codeql-action/analyze@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "output-dir" => "${{ inputs.output-dir }}" } }] } },
+    "with: output-dir must not interpolate unvalidated ${{ }} expressions"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_composite_action_doc(case_name, bad_doc)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+# A static output-dir stays legitimate (the destination gate holds the
+# interpolated selection, not the input name's presence).
+assert_true(
+  audit_workflow_or_template_doc(
+    "static-codeql-analyze-output-dir-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Analyze", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "output-dir" => "../results" } }]
+        )
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "validator self-test static-codeql-analyze-output-dir-ok must pass audit_workflow_or_template_doc"
+)
 
 # Self-test the YAML 1.1 boolean-synonym raw scan: `persist-credentials: off`
 # (or `no`) is parsed as boolean false by this Ruby audit but handed to the
