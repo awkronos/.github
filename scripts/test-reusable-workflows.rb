@@ -493,7 +493,31 @@ end
 # All ten now hold to the same sanctioned set; keys stay matched
 # case-insensitively and the shared function already covers
 # job-level reusable-call with: and composite steps.
-ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name].freeze
+# The scanner threshold spellings are the same selection hole one
+# shape over: every destination above selects WHAT the action
+# reads/writes where, but the scanner actions also select WHETHER
+# (and how loudly) a finding fails the job. aquasecurity/trivy-
+# action's `severity:` names the severities the scanner reports
+# (caller selecting `severity: UNKNOWN` alone reports nothing a
+# gate can fail on) and its `exit-code:` names the exit code the
+# runner sees when vulnerabilities are found (caller selecting
+# `exit-code: 0` reports every finding as success); anchore/scan-
+# action's `severity-cutoff:` names the minimum severity that
+# fails the build and its `fail-build:` is the binary that decides
+# whether a failing finding turns the step red at all (caller
+# selecting `fail-build: false` silences every finding). All four
+# passed this audit with zero errors while the caller muted the
+# security gate unscreened -- the exact false-green loss already
+# banned for strategy fail-fast interpolation, job-level if: and
+# continue-on-error, one action over -- because the destination
+# list held only what-is-selected inputs, never how-strict inputs.
+# All four now hold to the same sanctioned set (static thresholds
+# stay legitimate; a template author choosing `severity:
+# CRITICAL,HIGH` is a deliberate gate, while a caller expression
+# choosing it is unscreened loosening); keys stay matched case-
+# insensitively and the shared function already covers job-level
+# reusable-call with: and composite steps.
+ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build].freeze
 
 def action_with_destination_errors(label, with_node, context)
   return [] unless with_node.is_a?(Hash)
@@ -2141,7 +2165,9 @@ assert_true(
   ["static-anchore-sbom-vex-config", "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "sbom" => "./sbom.json", "vex" => "./vex.json", "config" => "./grype.yaml" }],
   ["static-trivy-output-template-config", "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "output" => "results.sarif", "template" => "@/contrib/sarif.tpl", "trivy-config" => "./trivy.yaml" }],
   ["static-trivy-input-tfvars-ignores", "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "input" => "app.tar", "tf-vars" => "./terraform.tfvars", "trivyignores" => ".trivyignore", "ignore-policy" => "./policy.rego", "skip-dirs" => "vendor", "skip-files" => "README.md" }],
-  ["static-sbom-artifact-name", "anchore/sbom-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "artifact-name" => "sbom.json", "output-file" => "sbom.json" }]
+  ["static-sbom-artifact-name", "anchore/sbom-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "artifact-name" => "sbom.json", "output-file" => "sbom.json" }],
+  ["static-trivy-severity-exit-code", "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "severity" => "CRITICAL,HIGH", "exit-code" => "1" }],
+  ["static-anchore-severity-cutoff-fail-build", "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "severity-cutoff" => "HIGH", "fail-build" => "true" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -5331,6 +5357,70 @@ assert_true(
     "with: artifact-name must not interpolate unvalidated ${{ }} expressions"
   ],
   [
+    "trivy-severity-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "severity" => "${{ inputs.severity }}" } }]
+        )
+      }
+    ),
+    "with: severity must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-exit-code-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "exit-code" => "${{ matrix.exit-code }}" } }]
+        )
+      }
+    ),
+    "with: exit-code must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "anchore-severity-cutoff-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "severity-cutoff" => "${{ inputs.severity-cutoff }}" } }]
+        )
+      }
+    ),
+    "with: severity-cutoff must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "anchore-fail-build-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "fail-build" => "${{ inputs.fail-build }}" } }]
+        )
+      }
+    ),
+    "with: fail-build must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "anchore-fail-build-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "FAIL-BUILD" => "${{ inputs.fail-build }}" } }]
+        )
+      }
+    ),
+    "with: fail-build must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-severity-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "severity" => "${{ inputs.severity }}" } }
+      }
+    ),
+    "with: severity must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
     "job-with-output-inputs-interpolation",
     valid_template_fixture.merge(
       "jobs" => {
@@ -6856,6 +6946,24 @@ assert_true(
       )
     ),
     "case-variant persist-credentials"
+  ],
+  [
+    "composite-trivy-severity-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "severity" => "${{ inputs.severity }}" } }]
+      )
+    ),
+    "with: severity must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-anchore-fail-build-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "fail-build" => "${{ inputs.fail-build }}" } }]
+      )
+    ),
+    "with: fail-build must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
