@@ -185,8 +185,9 @@ end
 # `working-directory:`, `uv-venv:`, `node-version-file:`,
 # `python-version-file:`, `package_json_file:`, `context:`,
 # `dockerfile:`, `cache-from:`, `cache-to:`, `file:`, `outputs:`,
-# `secret-files:`) or a network destination (`registry-url:`,
-# `registry:`) are evaluated by the runner before
+# `secret-files:`, `tags:`, `build-args:`, `build-contexts:`) or a
+# network destination (`registry-url:`, `registry:`) are evaluated by
+# the runner before
 # the action process starts, with no chance for a validating run:
 # script to screen the value -- the same pre-action hole already
 # banned for step env on uses: steps and for checkout's own `path:`
@@ -240,11 +241,27 @@ end
 # caller-chosen registry). All four now hold to the same sanctioned
 # set; keys stay matched case-insensitively and the shared function
 # already covers job-level reusable-call with: and composite steps.
+# The build-push spellings were still not exhausted: its `tags:` input
+# names the image references the builder pushes (a caller-selected
+# registry/repository prefix pushes the built image -- with the job's
+# docker credentials -- to a caller-chosen registry, one input name
+# over from the already-gated registry:), its `build-args:` input is
+# KEY=value lines the builder injects into the build environment,
+# where Dockerfile RUN instructions expand them -- a code-bearing
+# destination one input name over from the already-gated dockerfile:
+# -- and its `build-contexts:` input is name=path pairs naming the
+# additional build contexts the builder reads, one input name over
+# from the already-gated context:. All three passed this audit with
+# zero errors while the runner built from caller-selected files and
+# pushed to a caller-chosen registry on the shared self-hosted pool.
+# All three now hold to the same sanctioned set; keys stay matched
+# case-insensitively and the shared function already covers job-level
+# reusable-call with: and composite steps.
 # Non-destination with: wiring stays legitimate: cache
 # `key:`/`restore-keys:` and `cache-dependency-path:` are not
 # destinations (the latter is not an exact destination key) and keep
 # their existing sanctioned interpolations.
-ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files registry].freeze
+ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry].freeze
 
 def action_with_destination_errors(label, with_node, context)
   return [] unless with_node.is_a?(Hash)
@@ -267,7 +284,8 @@ end
 # `github-token:`, `ssh-key:`/`ssh-known-hosts:`, `password:`,
 # `credentials:`, `access-token:`, `api-key:`, `client-secret:`,
 # `aws-access-key-id:`/`aws-secret-access-key:`/`aws-session-token:`,
-# `ssh-private-key:`/`private-key:`) are the same pre-action hole one
+# `ssh-private-key:`/`private-key:`, `secrets:`/`secret-envs:`/`ssh:`)
+# are the same pre-action hole one
 # field over from the destination gate above: the action writes the
 # material to the runner (setup-node writes its token into .npmrc for
 # private registries, github-script plumbs github-token into its toolkit
@@ -290,8 +308,12 @@ end
 # on google-github-actions/auth, `aws-secret-access-key: ${{ inputs.aws-secret }}`
 # on configure-aws-credentials, `ssh-private-key: ${{ inputs.ssh-key }}` on
 # webfactory/ssh-agent, `api-key:` on a scanner, `client-secret:` on
-# azure/login or `access-token:`/`private-key:` on any other credential-
-# taking action passed with zero errors while the runner received the
+# azure/login or `access-token:`/`private-key:` on build-push's
+# `secrets:` (inline key=value secret material the builder exposes to
+# the build) or `secret-envs:` (names of job env vars whose values
+# become build secrets) or `ssh:` (ssh key/agent material the builder
+# registers for `RUN --mount=type=ssh` instructions) on any other
+# credential-taking action passed with zero errors while the runner received the
 # same caller-supplied credential material unscreened, one input name
 # over. Keys are matched case-insensitively (action input names are
 # case-insensitive, exactly like the checkout keys above) and the ban is
@@ -310,7 +332,7 @@ CREDENTIAL_MATERIAL_WITH_KEYS = %w[
   token github-token ssh-key ssh-known-hosts password
   credentials access-token api-key client-secret
   aws-access-key-id aws-secret-access-key aws-session-token
-  ssh-private-key private-key
+  ssh-private-key private-key secrets secret-envs ssh
 ].freeze
 
 def credential_with_errors(label, step, context)
@@ -782,7 +804,8 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         # with: credential-material input (token:/github-token:/ssh-key:/
         # ssh-known-hosts:/password:/credentials:/access-token:/api-key:/
         # client-secret:/aws-access-key-id:/aws-secret-access-key:/
-        # aws-session-token:/ssh-private-key:/private-key:)
+        # aws-session-token:/ssh-private-key:/private-key:/secrets:/
+        # secret-envs:/ssh:)
         # input forwards caller-supplied credential material to the callee
         # (which declares it as an input and may write it to the runner --
         # .npmrc, git config, docker client config -- before any validating
@@ -1591,6 +1614,7 @@ assert_true(
   ["static-docker-build-file-outputs-secret-files", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "file" => "./Dockerfile", "outputs" => "type=local,dest=./build-out", "secret-files" => "npmrc=./.npmrc" }],
   ["runner-temp-dockerfile", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "dockerfile" => "${{ runner.temp }}/Dockerfile" }],
   ["runner-temp-build-push-file", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "file" => "${{ runner.temp }}/Dockerfile" }],
+  ["static-docker-build-tags-build-args-contexts", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "tags" => "ghcr.io/awkronos/app:latest", "build-args" => "VERSION=1.2.3", "build-contexts" => "app=./app" }],
   ["static-docker-login-registry", "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "registry" => "ghcr.io", "username" => "ci" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
@@ -2968,6 +2992,101 @@ assert_true(
     "with: file must not interpolate unvalidated ${{ }} expressions"
   ],
   [
+    "build-push-tags-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "tags" => "${{ inputs.tags }}" } }]
+        )
+      }
+    ),
+    "with: tags must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-tags-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "Tags" => "${{ matrix.tag }}" } }]
+        )
+      }
+    ),
+    "with: tags must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-build-args-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "build-args" => "FOO=${{ matrix.build-arg }}" } }]
+        )
+      }
+    ),
+    "with: build-args must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-build-contexts-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "build-contexts" => "app=${{ inputs.build-context }}" } }]
+        )
+      }
+    ),
+    "with: build-contexts must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-secrets-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "secrets" => "npm=${{ inputs.npm-secret }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: secrets:"
+  ],
+  [
+    "build-push-secret-envs-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "secret-envs" => "${{ matrix.secret-env }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: secret-envs:"
+  ],
+  [
+    "build-push-ssh-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "ssh" => "default=${{ inputs.ssh-key }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: ssh:"
+  ],
+  [
+    "job-with-tags-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "tags" => "${{ inputs.tags }}" } }
+      }
+    ),
+    "with: tags must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-secrets-credential",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "secrets" => "npm=${{ inputs.npm-secret }}" } }
+      }
+    ),
+    "must not specify credential-material with: secrets:"
+  ],
+  [
     "checkout-ssh-known-hosts-literal",
     valid_template_fixture.merge(
       "jobs" => {
@@ -4311,6 +4430,24 @@ assert_true(
       )
     ),
     "with: outputs must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-build-push-tags-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "tags" => "${{ inputs.tags }}" } }]
+      )
+    ),
+    "with: tags must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-build-push-secrets-credential",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "secrets" => "npm=${{ inputs.npm-secret }}" } }]
+      )
+    ),
+    "must not specify credential-material with: secrets:"
   ],
   [
     "composite-checkout-ssh-known-hosts-literal",
