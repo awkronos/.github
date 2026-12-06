@@ -136,12 +136,46 @@ end
 # (`yes`/`on`) need no raw rule: Psych reads them as true and the parsed
 # gate already rejects them. Single-letter `n`/`y` are not booleans in
 # Psych and are rejected as strings by the parsed gate, so they are out of
-# scope here. Quoted spellings parse as strings and are already rejected by
-# the parsed gate, so they are not matched either.
+# scope here. Quoted *values* (`"off"`) parse as strings and are already
+# rejected by the parsed gate, so they are not matched either.
+#
+# The raw scan is AST-based, not a text regex: a regex over the bytes misses
+# the same synonym spelled as a quoted key (`"persist-credentials": off`),
+# an anchored value (`persist-credentials: &cred off`) or a tagged value
+# (`persist-credentials: !!bool off`), all of which Psych still parses to
+# boolean false. Walking Psych's node tree finds the persist-credentials
+# key in any quoting/flow style and flags its value when the value scalar is
+# unquoted and spells no/off in any case. The old text regex survives only
+# as a fallback for raw text Psych cannot parse at all (the parsed gate's
+# safe_load rejects such files first, so this is defence in depth).
 PERSIST_CREDENTIALS_YAML11_FALSE_RE = /persist-credentials\s*:\s*(?:no|off)\b/i.freeze
 
+def yaml11_false_synonym_scalar?(node)
+  node.is_a?(Psych::Nodes::Scalar) && !node.quoted && %w[no off].include?(node.value.to_s.downcase)
+end
+
+def persist_credentials_synonym_in_node?(node)
+  case node
+  when Psych::Nodes::Mapping
+    node.children.each_slice(2) do |key, value|
+      return true if key.is_a?(Psych::Nodes::Scalar) && key.value.to_s.downcase == "persist-credentials" && yaml11_false_synonym_scalar?(value)
+      return true if persist_credentials_synonym_in_node?(key) || persist_credentials_synonym_in_node?(value)
+    end
+    false
+  when Psych::Nodes::Sequence, Psych::Nodes::Document
+    node.children.any? { |child| persist_credentials_synonym_in_node?(child) }
+  else
+    false
+  end
+end
+
 def yaml_boolean_synonym_errors(label, raw)
-  return [] unless raw.to_s.match?(PERSIST_CREDENTIALS_YAML11_FALSE_RE)
+  flagged = begin
+    persist_credentials_synonym_in_node?(Psych.parse(raw.to_s))
+  rescue Psych::SyntaxError
+    raw.to_s.match?(PERSIST_CREDENTIALS_YAML11_FALSE_RE)
+  end
+  return [] unless flagged
 
   ["#{label}: persist-credentials must be the canonical false (YAML 1.1 no/off are parsed as false by this audit but handed to checkout as strings by the platform, evading the credential-persistence gate)"]
 end
@@ -1008,6 +1042,74 @@ assert_true(
   yaml_boolean_synonym_errors("boolean-quoted", "with:\n  persist-credentials: \"false\"\n").empty?,
   "quoted persist-credentials: \"false\" is not a YAML 1.1 synonym and must pass the raw scan (the parsed gate still rejects the string form)"
 )
+
+# Self-test the YAML 1.1 synonym scan against alternate YAML shapes for the
+# same key/value: a text regex over the raw bytes misses a quoted key
+# (`"persist-credentials": off`), an anchored value
+# (`persist-credentials: &cred off`) and a tagged value
+# (`persist-credentials: !!bool off`), yet Psych parses all three to boolean
+# false so the parsed gate passes them too -- the exact evasion the raw scan
+# exists to close, through a different shape. Prove each passes the parsed
+# audit alone yet is flagged by the raw scan, and that quoted *values*
+# (`"off"`) stay out of the raw scan (they parse as strings, so the parsed
+# gate already rejects them).
+{
+  "double-quoted-key" => %q{"persist-credentials": off},
+  "single-quoted-key" => %q{'persist-credentials': No},
+  "anchored-value" => "persist-credentials: &cred off",
+  "tagged-value" => "persist-credentials: !!bool off"
+}.each do |shape_name, persist_line|
+  raw_bad = <<~YAML
+    name: Template Fixture
+    on: [push]
+    concurrency:
+      group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    permissions:
+      contents: read
+    jobs:
+      verify:
+        permissions:
+          contents: read
+        runs-on: [self-hosted, macOS, ARM64, light, ci-pool]
+        steps:
+          - name: Checkout
+            uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+            with:
+              #{persist_line}
+  YAML
+  parsed = YAML.safe_load(raw_bad, aliases: false)
+  parsed_errs = audit_workflow_or_template_doc("boolean-shape-#{shape_name}", parsed, require_workflow_call: false)
+  assert_true(
+    parsed_errs.none? { |e| e.include?("persist-credentials") },
+    "boolean shape #{shape_name} must pass the parsed audit alone (proves the gap), got #{parsed_errs.inspect}"
+  )
+  raw_errs = yaml_boolean_synonym_errors("boolean-shape-#{shape_name}", raw_bad)
+  assert_true(
+    raw_errs.any? { |e| e.include?("persist-credentials") },
+    "boolean shape #{shape_name} must be flagged by the raw scan, got #{raw_errs.inspect}"
+  )
+end
+# Flow-style mapping and a case-variant key spelling the same synonym are
+# flagged by the raw scan as defence in depth (the flow form already matched
+# the old text regex; the case-variant key is independently rejected by the
+# parsed gate because its dig is case-sensitive).
+{
+  "flow-mapping" => "with: {persist-credentials: off}",
+  "case-variant-key" => "with:\n  Persist-Credentials: off"
+}.each do |shape_name, with_fragment|
+  raw_errs = yaml_boolean_synonym_errors("boolean-shape-#{shape_name}", "#{with_fragment}\n")
+  assert_true(
+    raw_errs.any? { |e| e.include?("persist-credentials") },
+    "boolean shape #{shape_name} must be flagged by the raw scan, got #{raw_errs.inspect}"
+  )
+end
+%w[%q{"off"} %q{'off'}].each do |quoted_value|
+  assert_true(
+    yaml_boolean_synonym_errors("boolean-quoted-value", "with:\n  persist-credentials: #{quoted_value}\n").empty?,
+    "quoted persist-credentials value #{quoted_value} parses as a string and must pass the raw scan (the parsed gate still rejects it)"
+  )
+end
 
 # Self-test the composite action validator so its checkout-credential and pin gates stay
 # non-vacuous even though today's hosted-lean-build action never checks out.
