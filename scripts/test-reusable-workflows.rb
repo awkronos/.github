@@ -82,7 +82,7 @@ JOB_STRUCTURAL_KEYS = %w[
 ].freeze
 STEP_STRUCTURAL_KEYS = %w[
   uses run env with name id if shell working-directory continue-on-error
-  timeout-minutes
+  timeout-minutes args entrypoint
 ].freeze
 COMPOSITE_STRUCTURAL_KEYS = %w[name description runs inputs outputs branding].freeze
 COMPOSITE_RUNS_STRUCTURAL_KEYS = %w[using steps pre post main image args entrypoint].freeze
@@ -882,6 +882,31 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
           errors << "#{label}: step #{step["name"].inspect} continue-on-error must be false (failure masking reports green on red)"
         end
         errors.concat(timeout_minutes_errors(label, step, "step #{step["name"].inspect}"))
+        # Step-level `args:`/`entrypoint:` are the Docker-action step fields
+        # that override the pinned action's executed command and arguments:
+        # the runner launches the container with them before any validating
+        # run: script can screen the value. A static override
+        # (`entrypoint: /evil/entrypoint`) replaces the entrypoint the
+        # 40-hex SHA pin was meant to vouch for, and an interpolated one
+        # (`args: ${{ inputs.args }}`, `${{ matrix.entrypoint }}`) lets
+        # caller/matrix context select the executed command unscreened --
+        # the same pre-execution hole already banned for shell:/
+        # script:/container:, one field over, and the same unpinned
+        # execution the composite runs.args:/runs.entrypoint: ban above
+        # closes one level up, except this audit never inspected step
+        # args:/entrypoint: at all (the keys appeared in neither the
+        # structural list nor any gate), so every one of those shapes
+        # passed with zero errors while the runner executed the override.
+        # No shared reusable uses a Docker action (every pinned step is a
+        # JS/setup action or a run: step), so both keys are forbidden
+        # outright in any value form, matching the composite ban; case
+        # variants are rejected by the structural gate above.
+        if step.is_a?(Hash) && step.key?("args")
+          errors << "#{label}: step #{step["name"].inspect} must not specify args: (unpinned entrypoint execution bypasses the SHA pin audit)"
+        end
+        if step.is_a?(Hash) && step.key?("entrypoint")
+          errors << "#{label}: step #{step["name"].inspect} must not specify entrypoint: (unpinned entrypoint execution bypasses the SHA pin audit)"
+        end
         if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
           errors << "#{label}: step #{step["name"].inspect} must pin uses to 40-hex SHA, got #{step["uses"].inspect}"
         end
@@ -1027,6 +1052,17 @@ def audit_composite_action_doc(label, data)
       errors << "#{label}: step #{step["name"].inspect} continue-on-error must be false (failure masking reports green on red)"
     end
     errors.concat(timeout_minutes_errors(label, step, "step #{step["name"].inspect}"))
+    # Same Docker step args:/entrypoint: override hole as in workflows
+    # (see the workflow step gate): these step fields replace the pinned
+    # action's executed command/arguments before any validating run:
+    # script can screen them, one level down from the runs.args:/
+    # runs.entrypoint: ban above.
+    if step.is_a?(Hash) && step.key?("args")
+      errors << "#{label}: step #{step["name"].inspect} must not specify args: (unpinned entrypoint execution bypasses the SHA pin audit)"
+    end
+    if step.is_a?(Hash) && step.key?("entrypoint")
+      errors << "#{label}: step #{step["name"].inspect} must not specify entrypoint: (unpinned entrypoint execution bypasses the SHA pin audit)"
+    end
     if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
       errors << "#{label}: step #{step["name"].inspect} must pin action to 40-hex SHA, got #{step["uses"].inspect}"
     end
@@ -3150,6 +3186,72 @@ assert_true(
       }
     ),
     "must not specify credential-material with: aws-secret-access-key:"
+  ],
+  [
+    "step-args-static-override",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Docker", "uses" => "some/docker-action@0057852bfaa89a56745cba8c7296529d2fc39830", "args" => "--evil-flag" }]
+        )
+      }
+    ),
+    "must not specify args: (unpinned entrypoint execution bypasses the SHA pin audit)"
+  ],
+  [
+    "step-entrypoint-static-override",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Docker", "uses" => "some/docker-action@0057852bfaa89a56745cba8c7296529d2fc39830", "entrypoint" => "/evil/entrypoint" }]
+        )
+      }
+    ),
+    "must not specify entrypoint: (unpinned entrypoint execution bypasses the SHA pin audit)"
+  ],
+  [
+    "step-args-expression-override",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Docker", "uses" => "some/docker-action@0057852bfaa89a56745cba8c7296529d2fc39830", "args" => "${{ inputs.args }}" }]
+        )
+      }
+    ),
+    "must not specify args: (unpinned entrypoint execution bypasses the SHA pin audit)"
+  ],
+  [
+    "step-entrypoint-expression-override",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Docker", "uses" => "some/docker-action@0057852bfaa89a56745cba8c7296529d2fc39830", "entrypoint" => "${{ matrix.entrypoint }}" }]
+        )
+      }
+    ),
+    "must not specify entrypoint: (unpinned entrypoint execution bypasses the SHA pin audit)"
+  ],
+  [
+    "step-args-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Docker", "uses" => "some/docker-action@0057852bfaa89a56745cba8c7296529d2fc39830", "Args" => "--evil-flag" }]
+        )
+      }
+    ),
+    "must use canonical lowercase"
+  ],
+  [
+    "step-entrypoint-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Docker", "uses" => "some/docker-action@0057852bfaa89a56745cba8c7296529d2fc39830", "ENTRYPOINT" => "/evil/entrypoint" }]
+        )
+      }
+    ),
+    "must use canonical lowercase"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -4112,6 +4214,33 @@ assert_true(
       )
     ),
     "must not specify credential-material with: ssh-private-key:"
+  ],
+  [
+    "composite-step-args-static-override",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Docker", "uses" => "some/docker-action@0057852bfaa89a56745cba8c7296529d2fc39830", "args" => "--evil-flag" }]
+      )
+    ),
+    "must not specify args: (unpinned entrypoint execution bypasses the SHA pin audit)"
+  ],
+  [
+    "composite-step-entrypoint-expression-override",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Docker", "uses" => "some/docker-action@0057852bfaa89a56745cba8c7296529d2fc39830", "entrypoint" => "${{ inputs.entrypoint }}" }]
+      )
+    ),
+    "must not specify entrypoint: (unpinned entrypoint execution bypasses the SHA pin audit)"
+  ],
+  [
+    "composite-step-entrypoint-case-variant",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Docker", "uses" => "some/docker-action@0057852bfaa89a56745cba8c7296529d2fc39830", "Entrypoint" => "/evil/entrypoint" }]
+      )
+    ),
+    "must use canonical lowercase"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
