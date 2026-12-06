@@ -181,31 +181,41 @@ def working_directory_interpolation_errors(label, wd_value, allowed_exprs, conte
 end
 
 # Action `with:` inputs that name a filesystem destination (`path:`,
-# `dest:`, `cache-local-path:`, `tool-dir:`, `tool-bin-dir:`) are
-# evaluated by the runner before the action process starts, with no
-# chance for a validating run: script to screen the value -- the same
-# pre-action hole already banned for step env on uses: steps and for
-# checkout's own `path:` (which is forbidden outright there because no
-# checkout needs it), one field over. A caller/matrix-selected
-# destination (`path: ${{ inputs.cache-path }}` on an actions/cache
-# step, `dest: ${{ inputs.dest }}` on pnpm/action-setup,
-# `cache-local-path:`/`tool-dir:`/`tool-bin-dir:` on setup-uv, or a
-# `format(...)`/event expression in any of them) therefore makes the
-# action restore/save/install into a sibling job's workspace or
-# runner-temp on the shared self-hosted pool while this audit saw only
-# benign wiring. Keys are matched case-insensitively (action input
-# names are case-insensitive, exactly like the checkout keys above).
-# Static destinations stay legitimate, as do the sanctioned workspace /
-# runner-temp / inputs.working-directory compositions every shared
-# reusable already uses (`${{ runner.temp }}/uv-cache`,
-# `${{ inputs.working-directory }}/.build`, including multiline cache
-# paths whose every line is sanctioned) -- the same sanctioned set as
-# defaults.run working-directory, whose input default the per-workflow
-# contracts pin to ".". Non-destination with: wiring stays legitimate:
-# cache `key:`/`restore-keys:` and `cache-dependency-path:` are not
+# `dest:`, `cache-local-path:`, `tool-dir:`, `tool-bin-dir:`,
+# `working-directory:`, `uv-venv:`, `node-version-file:`,
+# `python-version-file:`, `package_json_file:`) or a network
+# destination (`registry-url:`) are evaluated by the runner before
+# the action process starts, with no chance for a validating run:
+# script to screen the value -- the same pre-action hole already
+# banned for step env on uses: steps and for checkout's own `path:`
+# (which is forbidden outright there because no checkout needs it),
+# one field over. A caller/matrix-selected destination
+# (`working-directory: ${{ inputs.wd }}` on setup-uv, which installs
+# there; `uv-venv: ${{ inputs.venv }}`; `node-version-file:` /
+# `python-version-file:` selecting which manifest the setup action
+# reads; `package_json_file: ${{ inputs.pkg }}` on pnpm/action-setup;
+# `registry-url: ${{ inputs.registry }}` on setup-node redirecting
+# package resolution to a caller mirror whose tarballs the runner
+# then installs and executes) therefore makes the action
+# restore/save/install/read outside the job workspace on the shared
+# self-hosted pool while this audit saw only benign wiring. Keys are
+# matched case-insensitively (action input names are case-insensitive,
+# exactly like the checkout keys above). Static destinations stay
+# legitimate, as do the sanctioned workspace / runner-temp /
+# inputs.working-directory compositions every shared reusable already
+# uses (`${{ runner.temp }}/uv-cache`, `${{ inputs.working-directory
+# }}/.build`, including multiline cache paths whose every line is
+# sanctioned) -- the same sanctioned set as defaults.run
+# working-directory, whose input default the per-workflow contracts
+# pin to ".". No shared reusable needs an expression-selected
+# version-file, package_json_file (the node reusable hardcodes the
+# `__resolved_by_workflow__` sentinel) or registry-url, so those keys
+# hold to the same sanctioned set rather than an outright ban.
+# Non-destination with: wiring stays legitimate: cache
+# `key:`/`restore-keys:` and `cache-dependency-path:` are not
 # destinations (the latter is not an exact destination key) and keep
 # their existing sanctioned interpolations.
-ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir].freeze
+ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url].freeze
 
 def action_with_destination_errors(label, with_node, context)
   return [] unless with_node.is_a?(Hash)
@@ -1328,7 +1338,15 @@ assert_true(
   ["runner-temp-cache-path", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", { "path" => "${{ runner.temp }}/pip-cache\n${{ runner.temp }}/uv-cache", "key" => "python-${{ inputs.cache }}-${{ runner.arch }}" }],
   ["workspace-destination", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", { "path" => "${{ github.workspace }}/dist" }],
   ["inputs-working-directory-destination", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", { "path" => "${{ inputs.working-directory }}/.build" }],
-  ["cache-dependency-path-not-a-destination", "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", { "cache-dependency-path" => "${{ inputs.cache-dependency-path }}" }]
+  ["cache-dependency-path-not-a-destination", "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", { "cache-dependency-path" => "${{ inputs.cache-dependency-path }}" }],
+  ["static-with-working-directory", "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", { "working-directory" => "vendor" }],
+  ["sanctioned-with-working-directory", "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", { "working-directory" => "${{ inputs.working-directory }}" }],
+  ["static-with-uv-venv", "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", { "uv-venv" => "venv" }],
+  ["runner-temp-with-uv-venv", "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", { "uv-venv" => "${{ runner.temp }}/venv" }],
+  ["static-with-version-files", "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", { "node-version-file" => ".nvmrc" }],
+  ["static-with-python-version-file", "actions/setup-python@a26af69be951a213d495a4c3e4e0fb9b9ee58f0c", { "python-version-file" => ".python-version" }],
+  ["sentinel-package-json-file", "pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1", { "package_json_file" => "__resolved_by_workflow__" }],
+  ["static-with-registry-url", "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", { "registry-url" => "https://registry.npmjs.org/" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -2419,6 +2437,94 @@ assert_true(
       }
     ),
     "with: path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-uv-working-directory-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Install uv", "uses" => "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "with" => { "working-directory" => "${{ inputs.wd }}" } }]
+        )
+      }
+    ),
+    "with: working-directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-uv-working-directory-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Install uv", "uses" => "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "with" => { "working-directory" => "${{ matrix.wd }}" } }]
+        )
+      }
+    ),
+    "with: working-directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-uv-uv-venv-event-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Install uv", "uses" => "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "with" => { "uv-venv" => "${{ github.event.pull_request.title }}" } }]
+        )
+      }
+    ),
+    "with: uv-venv must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-node-version-file-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node.js", "uses" => "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", "with" => { "node-version-file" => "${{ inputs.version-file }}" } }]
+        )
+      }
+    ),
+    "with: node-version-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-python-version-file-format-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Python", "uses" => "actions/setup-python@a26af69be951a213d495a4c3e4e0fb9b9ee58f0c", "with" => { "python-version-file" => "${{ format('{0}', 'x') }}" } }]
+        )
+      }
+    ),
+    "with: python-version-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "pnpm-package-json-file-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup pnpm", "uses" => "pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1", "with" => { "package_json_file" => "${{ inputs.package-json-file }}" } }]
+        )
+      }
+    ),
+    "with: package_json_file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-node-registry-url-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node.js", "uses" => "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", "with" => { "registry-url" => "${{ inputs.registry }}" } }]
+        )
+      }
+    ),
+    "with: registry-url must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "action-with-registry-url-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node.js", "uses" => "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", "with" => { "Registry-URL" => "${{ inputs.r }}" } }]
+        )
+      }
+    ),
+    "with: registry-url must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -3271,6 +3377,24 @@ assert_true(
       )
     ),
     "with: dest must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-setup-working-directory-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Setup", "uses" => "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "with" => { "working-directory" => "${{ inputs.wd }}" } }]
+      )
+    ),
+    "with: working-directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-setup-registry-url-matrix-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Setup", "uses" => "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", "with" => { "registry-url" => "${{ matrix.registry }}" } }]
+      )
+    ),
+    "with: registry-url must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
