@@ -185,8 +185,10 @@ end
 # `working-directory:`, `uv-venv:`, `node-version-file:`,
 # `python-version-file:`, `package_json_file:`, `context:`,
 # `dockerfile:`, `cache-from:`, `cache-to:`, `file:`, `outputs:`,
-# `secret-files:`, `tags:`, `build-args:`, `build-contexts:`) or a
-# network destination (`registry-url:`, `registry:`) are evaluated by
+# `secret-files:`, `tags:`, `build-args:`, `build-contexts:`,
+# `go-version-file:`, `jdkfile:`, `global-json-file:`, `images:`,
+# `bake-file:`) or a network destination (`registry-url:`, `registry:`,
+# `endpoint:`) are evaluated by
 # the runner before
 # the action process starts, with no chance for a validating run:
 # script to screen the value -- the same pre-action hole already
@@ -257,11 +259,30 @@ end
 # All three now hold to the same sanctioned set; keys stay matched
 # case-insensitively and the shared function already covers job-level
 # reusable-call with: and composite steps.
+# The file-selecting and image-reference spellings were still not
+# exhausted either: actions/setup-go's `go-version-file:`, actions/
+# setup-java's `jdkfile:` and actions/setup-dotnet's `global-json-file:`
+# name the manifest files those setup actions read from the runner
+# filesystem to resolve the toolchain to install (the exact analogue of
+# the already-gated node-version-file:/python-version-file: pair, one
+# input name over), docker/metadata-action's `images:` names the image
+# references the builder tags and pushes (the exact analogue of tags:/
+# registry:, one input name over) and its `bake-file:` names the Bake
+# file the builder reads for build targets (the exact analogue of
+# dockerfile:/file:, one input name over), and docker/setup-buildx-
+# action's `endpoint:` names the BuildKit endpoint the builder connects
+# to (a network destination one input name over from registry-url:).
+# All six passed this audit with zero errors while the runner read
+# caller-selected manifests, tagged/pushed to caller-chosen image
+# references and connected to a caller-chosen builder endpoint on the
+# shared self-hosted pool. All six now hold to the same sanctioned set;
+# keys stay matched case-insensitively and the shared function already
+# covers job-level reusable-call with: and composite steps.
 # Non-destination with: wiring stays legitimate: cache
 # `key:`/`restore-keys:` and `cache-dependency-path:` are not
 # destinations (the latter is not an exact destination key) and keep
 # their existing sanctioned interpolations.
-ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry].freeze
+ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint].freeze
 
 def action_with_destination_errors(label, with_node, context)
   return [] unless with_node.is_a?(Hash)
@@ -1615,7 +1636,11 @@ assert_true(
   ["runner-temp-dockerfile", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "dockerfile" => "${{ runner.temp }}/Dockerfile" }],
   ["runner-temp-build-push-file", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "file" => "${{ runner.temp }}/Dockerfile" }],
   ["static-docker-build-tags-build-args-contexts", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "tags" => "ghcr.io/awkronos/app:latest", "build-args" => "VERSION=1.2.3", "build-contexts" => "app=./app" }],
-  ["static-docker-login-registry", "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "registry" => "ghcr.io", "username" => "ci" }]
+  ["static-docker-login-registry", "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "registry" => "ghcr.io", "username" => "ci" }],
+  ["static-version-file-family", "actions/setup-go@0057852bfaa89a56745cba8c7296529d2fc39830", { "go-version-file" => "go.mod" }],
+  ["static-jdkfile-global-json-file", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", { "jdkfile" => "./.jdkfile", "global-json-file" => "./global.json" }],
+  ["static-metadata-images-bake-file", "docker/metadata-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "images" => "ghcr.io/awkronos/app", "bake-file" => "./docker-bake.hcl" }],
+  ["static-buildx-endpoint", "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "endpoint" => "docker-container" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -3069,6 +3094,83 @@ assert_true(
     "must not specify credential-material with: ssh:"
   ],
   [
+    "setup-go-version-file-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Go", "uses" => "actions/setup-go@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "go-version-file" => "${{ inputs.go-version-file }}" } }]
+        )
+      }
+    ),
+    "with: go-version-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-go-version-file-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Go", "uses" => "actions/setup-go@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "Go-Version-File" => "${{ matrix.go-version-file }}" } }]
+        )
+      }
+    ),
+    "with: go-version-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-java-jdkfile-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Java", "uses" => "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "jdkfile" => "${{ inputs.jdkfile }}" } }]
+        )
+      }
+    ),
+    "with: jdkfile must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-dotnet-global-json-file-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup .NET", "uses" => "actions/setup-dotnet@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "global-json-file" => "${{ matrix.global-json-file }}" } }]
+        )
+      }
+    ),
+    "with: global-json-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "metadata-images-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Metadata", "uses" => "docker/metadata-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "images" => "${{ inputs.images }}" } }]
+        )
+      }
+    ),
+    "with: images must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "metadata-bake-file-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Metadata", "uses" => "docker/metadata-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "bake-file" => "${{ inputs.bake-file }}" } }]
+        )
+      }
+    ),
+    "with: bake-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-buildx-endpoint-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Buildx", "uses" => "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "endpoint" => "${{ inputs.endpoint }}" } }]
+        )
+      }
+    ),
+    "with: endpoint must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
     "job-with-tags-inputs-interpolation",
     valid_template_fixture.merge(
       "jobs" => {
@@ -3085,6 +3187,24 @@ assert_true(
       }
     ),
     "must not specify credential-material with: secrets:"
+  ],
+  [
+    "job-with-go-version-file-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "go-version-file" => "${{ inputs.go-version-file }}" } }
+      }
+    ),
+    "with: go-version-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-images-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "images" => "${{ inputs.images }}" } }
+      }
+    ),
+    "with: images must not interpolate unvalidated ${{ }} expressions"
   ],
   [
     "checkout-ssh-known-hosts-literal",
@@ -4448,6 +4568,24 @@ assert_true(
       )
     ),
     "must not specify credential-material with: secrets:"
+  ],
+  [
+    "composite-setup-go-version-file-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Setup Go", "uses" => "actions/setup-go@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "go-version-file" => "${{ inputs.go-version-file }}" } }]
+      )
+    ),
+    "with: go-version-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-metadata-images-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Metadata", "uses" => "docker/metadata-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "images" => "${{ inputs.images }}" } }]
+      )
+    ),
+    "with: images must not interpolate unvalidated ${{ }} expressions"
   ],
   [
     "composite-checkout-ssh-known-hosts-literal",
