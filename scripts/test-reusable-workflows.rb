@@ -76,7 +76,7 @@ end
 # definitions keep their legitimate casing.
 WORKFLOW_STRUCTURAL_KEYS = %w[on env permissions concurrency jobs name defaults].freeze
 JOB_STRUCTURAL_KEYS = %w[
-  permissions concurrency uses env container services steps runs-on strategy
+  permissions concurrency uses env container services steps runs-on runs-on-group strategy
   needs defaults timeout-minutes if name environment outputs secrets with
   continue-on-error
 ].freeze
@@ -1806,6 +1806,31 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
           errors << "#{label}: job #{job_id} runs-on must not interpolate unvalidated ${{ }} expressions except the sanctioned fromJSON(inputs.runs-on) form (expression-selected runners bypass the hosted-runner ban)"
         end
       end
+      # `runs-on-group:` is the runner-group twin of `runs-on:` above,
+      # one key over: it selects the runner group the job executes on
+      # (for larger runners / self-hosted runner groups) instead of a
+      # label list, and the runner resolves it before any validating
+      # run: script can screen it. An expression-selected group
+      # (`runs-on-group: ${{ inputs.group }}`, `${{ matrix.group }}`,
+      # `${{ fromJSON(inputs.group) }}`) therefore routes the job to a
+      # caller-chosen runner group while this audit sees no runner
+      # selection at all -- the same environment-selection bypass the
+      # runs-on gate closes, through a sibling key the gate never
+      # inspected (and the hosted-runner scan cannot see group names,
+      # which never spell a hosted label). No sanctioned expression
+      # form is needed here: no shared reusable uses runs-on-group
+      # (every shared reusable wires `runs-on:` to
+      # fromJSON(inputs.runs-on) and its input default pins the
+      # self-hosted pool), so every ${{ }} is unscreened. Static group
+      # names stay legitimate (a template author pinning the group is
+      # a deliberate placement gate, while a caller expression
+      # choosing it is unscreened runner selection); case variants
+      # are rejected by JOB_STRUCTURAL_KEYS above.
+      if job.key?("runs-on-group")
+        if collect_strings(job["runs-on-group"]).any? { |s| s.include?("${{") }
+          errors << "#{label}: job #{job_id} runs-on-group must not interpolate unvalidated ${{ }} expressions (expression-selected runner groups bypass the hosted-runner ban, the runs-on-group twin of the runs-on gate)"
+        end
+      end
       if job["permissions"] != { "contents" => "read" }
         errors << "#{label}: job #{job_id} must declare permissions {contents: read}"
       end
@@ -2363,6 +2388,22 @@ assert_true(
     require_workflow_call: false
   ).empty?,
   "sanctioned fromJSON(inputs.runs-on) runs-on must pass audit_workflow_or_template_doc"
+)
+
+# A static runs-on-group name is legitimate and must pass; only
+# expression-selected group interpolation is banned, mirroring the
+# static runs-on labels above.
+assert_true(
+  audit_workflow_or_template_doc(
+    "static-runs-on-group-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("runs-on-group" => "ci-pool")
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "static runs-on-group must pass audit_workflow_or_template_doc"
 )
 
 # Explicit continue-on-error: false (job and step) documents do-not-mask
@@ -3565,6 +3606,51 @@ assert_true(
       }
     ),
     "runs-on must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "runs-on-group-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("runs-on-group" => "${{ inputs.runs-on-group }}")
+      }
+    ),
+    "runs-on-group must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "runs-on-group-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("runs-on-group" => "${{ matrix.group }}")
+      }
+    ),
+    "runs-on-group must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "runs-on-group-fromjson-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("runs-on-group" => "${{ fromJSON(inputs.group) }}")
+      }
+    ),
+    "runs-on-group must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "runs-on-group-partial-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("runs-on-group" => "prefix-${{ inputs.group }}")
+      }
+    ),
+    "runs-on-group must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "runs-on-group-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("Runs-On-Group" => "${{ inputs.group }}")
+      }
+    ),
+    "must use canonical lowercase"
   ],
   [
     "job-if-expression",
