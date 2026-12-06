@@ -184,8 +184,9 @@ end
 # `dest:`, `cache-local-path:`, `tool-dir:`, `tool-bin-dir:`,
 # `working-directory:`, `uv-venv:`, `node-version-file:`,
 # `python-version-file:`, `package_json_file:`, `context:`,
-# `dockerfile:`, `cache-from:`, `cache-to:`) or a network
-# destination (`registry-url:`) are evaluated by the runner before
+# `dockerfile:`, `cache-from:`, `cache-to:`, `file:`, `outputs:`,
+# `secret-files:`) or a network destination (`registry-url:`,
+# `registry:`) are evaluated by the runner before
 # the action process starts, with no chance for a validating run:
 # script to screen the value -- the same pre-action hole already
 # banned for step env on uses: steps and for checkout's own `path:`
@@ -222,12 +223,28 @@ end
 # version-file, package_json_file (the node reusable hardcodes the
 # `__resolved_by_workflow__` sentinel), registry-url or docker build
 # destination, so those keys hold to the same sanctioned set rather
-# than an outright ban.
+# than an outright ban. The docker spellings were the common names,
+# not the whole class either: docker/build-push-action's Dockerfile
+# selector is `file:` (its action.yml documents it as "dockerfile
+# (shown as file)"), so `file: ${{ inputs.df }}` executed a
+# caller-selected Dockerfile whose RUN instructions built the image,
+# one input name over from the already-gated dockerfile:; its
+# `outputs:` (type=local,dest=... build output destinations) and
+# `secret-files:` (key=filename files the builder reads and exposes
+# to the build) are the same buildx filesystem destinations as the
+# already-gated cache-to:/cache-from:, one input name over again;
+# and docker/login-action's registry server address is `registry:`,
+# one input name over from setup-node's already-gated registry-url:
+# (`registry: ${{ inputs.registry }}` redirects docker login -- and
+# the credentials it writes to the docker client config -- to a
+# caller-chosen registry). All four now hold to the same sanctioned
+# set; keys stay matched case-insensitively and the shared function
+# already covers job-level reusable-call with: and composite steps.
 # Non-destination with: wiring stays legitimate: cache
 # `key:`/`restore-keys:` and `cache-dependency-path:` are not
 # destinations (the latter is not an exact destination key) and keep
 # their existing sanctioned interpolations.
-ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to].freeze
+ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files registry].freeze
 
 def action_with_destination_errors(label, with_node, context)
   return [] unless with_node.is_a?(Hash)
@@ -1571,7 +1588,10 @@ assert_true(
   ["sentinel-package-json-file", "pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1", { "package_json_file" => "__resolved_by_workflow__" }],
   ["static-with-registry-url", "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", { "registry-url" => "https://registry.npmjs.org/" }],
   ["static-docker-build-destinations", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "context" => ".", "dockerfile" => "./Dockerfile", "cache-to" => "type=local,dest=./build-cache", "cache-from" => "type=local,src=./build-cache" }],
-  ["runner-temp-dockerfile", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "dockerfile" => "${{ runner.temp }}/Dockerfile" }]
+  ["static-docker-build-file-outputs-secret-files", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "file" => "./Dockerfile", "outputs" => "type=local,dest=./build-out", "secret-files" => "npmrc=./.npmrc" }],
+  ["runner-temp-dockerfile", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "dockerfile" => "${{ runner.temp }}/Dockerfile" }],
+  ["runner-temp-build-push-file", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "file" => "${{ runner.temp }}/Dockerfile" }],
+  ["static-docker-login-registry", "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "registry" => "ghcr.io", "username" => "ci" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -2882,6 +2902,70 @@ assert_true(
       }
     ),
     "with: dockerfile must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-file-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "file" => "${{ inputs.dockerfile }}" } }]
+        )
+      }
+    ),
+    "with: file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-file-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "File" => "${{ matrix.dockerfile }}" } }]
+        )
+      }
+    ),
+    "with: file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-outputs-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "outputs" => "type=local,dest=${{ inputs.build-out }}" } }]
+        )
+      }
+    ),
+    "with: outputs must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-secret-files-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "secret-files" => "npmrc=${{ matrix.secret-file }}" } }]
+        )
+      }
+    ),
+    "with: secret-files must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "docker-login-registry-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Docker login", "uses" => "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "registry" => "${{ inputs.registry }}", "username" => "ci" } }]
+        )
+      }
+    ),
+    "with: registry must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-file-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "file" => "${{ inputs.dockerfile }}" } }
+      }
+    ),
+    "with: file must not interpolate unvalidated ${{ }} expressions"
   ],
   [
     "checkout-ssh-known-hosts-literal",
@@ -4209,6 +4293,24 @@ assert_true(
       )
     ),
     "with: dockerfile must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-build-push-file-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "file" => "${{ inputs.dockerfile }}" } }]
+      )
+    ),
+    "with: file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-build-push-outputs-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "outputs" => "type=local,dest=${{ inputs.build-out }}" } }]
+      )
+    ),
+    "with: outputs must not interpolate unvalidated ${{ }} expressions"
   ],
   [
     "composite-checkout-ssh-known-hosts-literal",
