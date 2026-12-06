@@ -1543,7 +1543,38 @@ end
 # `version:`/`cache:` spellings stay out for the
 # pnpm/setup-node wiring collision already documented
 # above.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout sparse-checkout sparse-checkout-cone-mode prefix suffix latest results_format publish_results filter fetch-tags set-safe-directory show-progress ssh-strict ssh-user server store-dir external-repository-queries gist-id skip-token-revoke logout environment token-format architecture check-latest distribution dotnet-quality allow-prereleases lts allow-alpha dotnet-channel workloads python-arch freethreaded download-from-astral-mirror manifest-file venv-path checksum require-checksums java-package mvn-toolchain-vendor verify-signature verify-signature-public-key server-password-env-var server-username-env-var gpg-passphrase-env-var base-url server-url skip-queries post-processed-sarif-path subject-path predicate-path predicate predicate-type push-to-registry workdir config-inline ref sha matrix expect-error check_name debug-artifact-name debug-database-name subject-checksums sbom-path subject-version create-storage-record show-summary artifact-ids merge-multiple skip-decompress digest-mismatch aws-profile allowed-account-ids force-skip-oidc unset-current-credentials use-existing-credentials python-version go-version java-version dotnet-version ruby-version php-version overwrite retention-days save-always].freeze
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout sparse-checkout sparse-checkout-cone-mode prefix suffix latest results_format publish_results filter fetch-tags set-safe-directory show-progress ssh-strict ssh-user server store-dir external-repository-queries gist-id skip-token-revoke logout environment token-format architecture check-latest distribution dotnet-quality allow-prereleases lts allow-alpha dotnet-channel workloads python-arch freethreaded download-from-astral-mirror manifest-file venv-path checksum require-checksums java-package mvn-toolchain-vendor verify-signature verify-signature-public-key server-password-env-var server-username-env-var gpg-passphrase-env-var base-url server-url skip-queries post-processed-sarif-path subject-path predicate-path predicate predicate-type push-to-registry workdir config-inline ref sha matrix expect-error check_name debug-artifact-name debug-database-name subject-checksums sbom-path subject-version create-storage-record show-summary artifact-ids merge-multiple skip-decompress digest-mismatch aws-profile allowed-account-ids force-skip-oidc unset-current-credentials use-existing-credentials python-version go-version java-version dotnet-version ruby-version php-version overwrite retention-days save-always toolchain python-preference lookup-only].freeze
+# The toolchain-selection and cache lookup-only spellings are the
+# same binary-selection / cache-lifecycle holes one input name over
+# from already-gated neighbours, on the three toolchain/cache
+# actions the estate pins. leanprover/lean-action's `toolchain:`
+# names the Lean toolchain the action downloads and the runner
+# then executes -- the binary-selection twin of the already-gated
+# direct `*-version:` inputs one action over, and notably absent
+# from the lean-action remaining-spellings exclusion above (which
+# enumerates only use-github-cache:/use-mathlib-cache:/
+# check-reservoir-eligibility:/reinstall-transient-toolchain:/
+# lean4checker: and the bare version:/cache: collisions) -- so
+# `toolchain: ${{ inputs.toolchain }}` passed this audit with
+# zero errors while the runner downloaded and executed a
+# caller-selected toolchain binary. astral-sh/setup-uv's
+# `python-preference:` selects which Python installation the
+# action resolves (only-managed/managed/system/only-system) --
+# the installation-selection twin of its already-gated
+# `python-version:` one input name over on the same action -- so
+# `python-preference: ${{ inputs.preference }}` selected a
+# caller-chosen Python installation unscreened. actions/cache's
+# `lookup-only:` decides whether the cache is only looked up and
+# never saved -- the cache-lifecycle twin of the already-gated
+# `save-always:` one input name over on the same action -- so
+# `lookup-only: ${{ inputs.lookup }}` changed cache save
+# behaviour unscreened. All three passed with zero errors before
+# any validating run: script could screen them. All three now
+# hold to the sanctioned set (static selections stay legitimate);
+# keys stay matched case-insensitively, the hyphen/underscore
+# twins derive mechanically (`toolchain:` is spaceless, so it
+# has no separator twin), and the shared function already covers
+# job-level reusable-call with: and composite steps.
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -10837,6 +10868,67 @@ TOOLCHAIN_VERSION_ARTIFACT_CACHE_FIXTURES = [
   ["cache-save-always", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", "save-always", "save_always", false]
 ].freeze
 TOOLCHAIN_VERSION_ARTIFACT_CACHE_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  step_cases = [["step-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { key => "${{ inputs.value }}" } }, key]]
+  step_cases << ["step-twin-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { twin => "${{ matrix.value }}" } }, twin] if twin
+  step_cases.each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("with: #{expected_key} must not interpolate unvalidated ${{ }} expressions") },
+      "validator self-test #{sub_name} must catch with: #{expected_key} interpolation, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.value }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test job-with-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Step", "uses" => uses, "with" => { key => "${{ inputs.value }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test composite-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  static_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+      "steps" => [{ "name" => "Step", "uses" => uses, "with" => { key => static_value } }]
+    ) }
+  )
+  assert_true(
+    audit_workflow_or_template_doc("static-#{case_name}-ok", static_doc, require_workflow_call: false).empty?,
+    "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Self-test the toolchain-selection and cache lookup-only spellings
+# (see the destination-list note above): leanprover/lean-action's
+# `toolchain:` names the Lean toolchain the action downloads and
+# the runner then executes -- the binary-selection twin of the
+# already-gated `*-version:` inputs one action over -- astral-sh/
+# setup-uv's `python-preference:` selects which Python installation
+# (managed vs system) the action resolves and executes, and
+# actions/cache's `lookup-only:` decides whether the cache is only
+# looked up and never saved -- the cache-lifecycle twin of the
+# already-gated `save-always:`. All three passed this audit with
+# zero errors while the runner downloaded and executed a
+# caller-selected toolchain, resolved a caller-selected Python
+# installation, and changed cache save behaviour unscreened. All
+# three now hold to the sanctioned set (static selections stay
+# legitimate); keys stay matched case-insensitively, the
+# hyphen/underscore twins derive mechanically (`toolchain:` is
+# spaceless, so it has no separator twin), and the shared function
+# already covers job-level reusable-call with: and composite steps.
+TOOLCHAIN_SELECTION_CACHE_LOOKUP_FIXTURES = [
+  ["lean-toolchain", "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "toolchain", nil, "leanprover/lean4:stable"],
+  ["setup-uv-python-preference", "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "python-preference", "python_preference", "only-managed"],
+  ["cache-lookup-only", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", "lookup-only", "lookup_only", false]
+].freeze
+TOOLCHAIN_SELECTION_CACHE_LOOKUP_FIXTURES.each do |case_name, uses, key, twin, static_value|
   step_cases = [["step-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { key => "${{ inputs.value }}" } }, key]]
   step_cases << ["step-twin-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { twin => "${{ matrix.value }}" } }, twin] if twin
   step_cases.each do |sub_name, step, expected_key|
