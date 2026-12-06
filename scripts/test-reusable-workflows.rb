@@ -755,6 +755,36 @@ def credential_with_errors(label, step, context)
   end
 end
 
+# The persist-credentials gate below reads the checkout input by exact
+# lowercase key (`dig("with", "persist-credentials") == false`), but action
+# input names resolve case-insensitively -- the runner maps every with: key
+# to the same uppercased INPUT_* variable regardless of spelling, exactly
+# like the destination/credential keys above, which are therefore matched
+# downcased. A checkout step spelling
+# `with: {persist-credentials: false, Persist-Credentials: true}` (or the
+# all-caps / interpolated twins) parses as two distinct Psych keys, so the
+# exact dig reads the benign false, the case-sensitive duplicate-key scan
+# sees no duplicate, the structural case-variant gate never inspects with:
+# keys, and the audit passed it with zero errors while the platform, which
+# resolves the case-variant duplicate to the same input, could persist
+# credentials into the shared self-hosted runner git config -- the exact
+# credential-persistence loss the persist-credentials gate exists to close,
+# through a case-variant duplicate the exact dig cannot see. Every
+# persist-credentials key in any case must therefore hold boolean false;
+# a case-variant duplicate set to false beside the canonical false is
+# unambiguous (every resolution agrees) and stays legitimate.
+def persist_credentials_case_variant_errors(label, step, context)
+  with_node = step.is_a?(Hash) ? step["with"] : nil
+  return [] unless with_node.is_a?(Hash)
+
+  with_node.filter_map do |key, value|
+    next unless key.to_s.downcase == "persist-credentials"
+    next if value == false
+
+    "#{label}: #{context} actions/checkout with: persist-credentials must be false (case-variant persist-credentials key #{key.inspect} set to #{value.inspect} bypasses the exact-key dig check -- action inputs resolve case-insensitively, so a capitalised duplicate persists credentials on the shared runner even beside an explicit lowercase false)"
+  end
+end
+
 # actions/github-script executes its `script:` input as JavaScript with the
 # full toolkit context (GitHub API client, token) -- a code-bearing input,
 # unlike every other with: input above, which is data the action interprets.
@@ -1447,6 +1477,9 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         if step["uses"].to_s.downcase.start_with?("actions/checkout@") && step.dig("with", "persist-credentials") != false
           errors << "#{label}: step #{step["name"].inspect} actions/checkout must set persist-credentials: false"
         end
+        if step["uses"].to_s.downcase.start_with?("actions/checkout@")
+          errors.concat(persist_credentials_case_variant_errors(label, step, "step #{step["name"].inspect}"))
+        end
         # Checkout must fetch the triggering repo at the triggering ref. A
         # repository:/ref: override (literal, ${{ }} expression, or case
         # variant — action inputs are case-insensitive) substitutes an
@@ -1588,6 +1621,9 @@ def audit_composite_action_doc(label, data)
     end
     if step["uses"].to_s.downcase.start_with?("actions/checkout@") && step.dig("with", "persist-credentials") != false
       errors << "#{label}: step #{step["name"].inspect} actions/checkout must set persist-credentials: false"
+    end
+    if step["uses"].to_s.downcase.start_with?("actions/checkout@")
+      errors.concat(persist_credentials_case_variant_errors(label, step, "step #{step["name"].inspect}"))
     end
     # Same code-source substitution hole as in workflows: repository:/ref:
     # on a composite checkout step checks out unpinned code the composite's
@@ -2189,6 +2225,27 @@ uppercase_ok = valid_template_fixture.merge(
 assert_true(
   audit_workflow_or_template_doc("uppercase-checkout-ok", uppercase_ok, require_workflow_call: false).empty?,
   "uppercase Actions/Checkout with persist-credentials: false must pass audit_workflow_or_template_doc"
+)
+
+# A case-variant duplicate persist-credentials key set to false beside the
+# canonical false is unambiguous (every resolution agrees credentials do not
+# persist) and must keep passing; only a non-false case-variant value is
+# the bypass (see the bad-case fixtures below).
+assert_true(
+  audit_workflow_or_template_doc(
+    "case-variant-persist-credentials-both-false-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "Persist-Credentials" => false } }
+          ]
+        )
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "case-variant duplicate persist-credentials both false must pass audit_workflow_or_template_doc"
 )
 
 [
@@ -5469,6 +5526,32 @@ assert_true(
       }
     ),
     "must not specify credential-material with: branch-token:"
+  ],
+  [
+    "checkout-case-variant-persist-credentials-true",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "Persist-Credentials" => true } }
+          ]
+        )
+      }
+    ),
+    "case-variant persist-credentials"
+  ],
+  [
+    "checkout-case-variant-persist-credentials-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "PERSIST-CREDENTIALS" => "${{ inputs.persist }}" } }
+          ]
+        )
+      }
+    ),
+    "case-variant persist-credentials"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -6764,6 +6847,15 @@ assert_true(
       )
     ),
     "must not specify credential-material with: branch-token:"
+  ],
+  [
+    "composite-checkout-case-variant-persist-credentials-true",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "Persist-Credentials" => true } }]
+      )
+    ),
+    "case-variant persist-credentials"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
