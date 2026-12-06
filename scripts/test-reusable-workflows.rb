@@ -1129,7 +1129,46 @@ end
 # matched case-insensitively, the hyphen twin (`bake_target`)
 # derives mechanically, and the shared function already
 # covers job-level reusable-call with: and composite steps.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations].freeze
+# The build-evaluation spellings are the same execution-
+# selection hole one input name over from the already-gated
+# push:/load:/pull: toggles on docker/build-push-action and
+# docker/bake-action -- the two builder actions whose
+# action.yml documents this pair. Both document `call:` as
+# "Set method for evaluating build (e.g., check)": the
+# default method builds the images, while a caller-selected
+# `check` evaluates the bake definition without executing
+# the build at all, so `call: ${{ inputs.call }}` turns a
+# build-verification job into an evaluate-only job that
+# reports green without building anything -- the exact
+# false-green loss already banned for lean-action
+# `build: false`, the scanner check selection and
+# build-push `push: false`, one input name over. The
+# cache-selection twin is docker/build-push-action's
+# `no-cache-filters:` ("Do not cache specified stages"): it
+# selects which stages bypass the build cache, forcing
+# those stages' RUN layers -- whose instructions the
+# already-gated dockerfile:/file: selected -- to
+# re-execute, the stage-scoped twin of the already-gated
+# `no-cache:` one input name over on the same action.
+# Both passed this audit with zero errors while the runner
+# evaluated a caller-selected method or re-executed
+# caller-selected stages on the shared self-hosted pool.
+# Both now hold to the same sanctioned set (static
+# selections stay legitimate; a template author pinning
+# `call: build` or `no-cache-filters: base` is a
+# deliberate gate, while a caller expression choosing them
+# is unscreened execution selection); keys stay matched
+# case-insensitively, `call:` is spaceless so it has no
+# separator twin and the hyphen twin (`no_cache_filters`)
+# derives mechanically, and the shared function already
+# covers job-level reusable-call with: and composite
+# steps. The remaining build-push resource-shaping inputs
+# (`cgroup-parent:`, `shm-size:`, `ulimit:`) stay out on
+# purpose: they shape container resource accounting at
+# build time but select neither code, files, network nor
+# whether the build executes, so they are not the
+# execution-selection hole this gate closes.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -9320,6 +9359,49 @@ METADATA_DESTINATION_FIXTURES = [
   ["metadata-annotations", "docker/metadata-action@0057852bfaa89a56745cba8c7296529d2fc39830", "annotations", nil, "org.opencontainers.image.title=app"]
 ].freeze
 METADATA_DESTINATION_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  step_cases = [["step-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.destination }}" } }, key]]
+  step_cases << ["step-twin-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { twin => "${{ matrix.destination }}" } }, twin] if twin
+  step_cases.each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("with: #{expected_key} must not interpolate unvalidated ${{ }} expressions") },
+      "validator self-test #{sub_name} must catch with: #{expected_key} interpolation, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.destination }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test job-with-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.destination }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test composite-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  static_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+      "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => static_value } }]
+    ) }
+  )
+  assert_true(
+    audit_workflow_or_template_doc("static-#{case_name}-ok", static_doc, require_workflow_call: false).empty?,
+    "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
+  )
+end
+
+BUILDEVAL_DESTINATION_FIXTURES = [
+  ["build-push-call", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "call", nil, "build"],
+  ["build-push-no-cache-filters", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "no-cache-filters", "no_cache_filters", "base"],
+  ["bake-call", "docker/bake-action@0057852bfaa89a56745cba8c7296529d2fc39830", "call", nil, "build"]
+].freeze
+BUILDEVAL_DESTINATION_FIXTURES.each do |case_name, uses, key, twin, static_value|
   step_cases = [["step-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.destination }}" } }, key]]
   step_cases << ["step-twin-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { twin => "${{ matrix.destination }}" } }, twin] if twin
   step_cases.each do |sub_name, step, expected_key|
