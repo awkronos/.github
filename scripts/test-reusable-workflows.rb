@@ -622,6 +622,27 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       if collect_strings(job["environment"]).any? { |s| s.include?("${{") }
         errors << "#{label}: job #{job_id} environment must not interpolate unvalidated ${{ }} expressions (expression-selected environments expose any environment's secrets and bypass its protection rules)"
       end
+      # Job-level `needs:` selects the job dependency graph the runner
+      # builds before any job starts. An expression-selected needs
+      # (`needs: ${{ fromJSON(inputs.needs) }}`, `${{ inputs.needs }}`,
+      # `${{ matrix.need }}`, or a list element interpolating such an
+      # expression) lets caller/matrix context drop a required upstream
+      # verification job from the graph -- e.g. a template whose
+      # `verify` job is meant to run only after `lint` and `security`
+      # gate jobs quietly runs without them when the caller supplies an
+      # empty needs list -- while the job's own static shape still
+      # passes every other gate. The runner resolves the graph before
+      # any validating run: script can screen it, the same
+      # pre-execution selection hole already banned for
+      # shell:/working-directory:/environment:, one field over, and the
+      # same false-green loss the job-level if: ban closes through
+      # dependency removal rather than whole-job gating. Static needs
+      # stay legitimate (bare job name or list of static names); only
+      # ${{ }} interpolation anywhere in the needs value (string or
+      # list form) is banned.
+      if collect_strings(job["needs"]).any? { |s| s.include?("${{") }
+        errors << "#{label}: job #{job_id} needs must not interpolate unvalidated ${{ }} expressions (expression-selected needs drops required upstream verification jobs, the same false-green loss the job-level if: ban closes)"
+      end
       # Job-level `secrets:` on a reusable-workflow call selects which
       # caller secrets the called workflow receives, and the runner
       # resolves it before any validating run script can screen it --
@@ -952,6 +973,31 @@ assert_true(
   ).empty?,
   "static strategy.matrix must pass audit_workflow_or_template_doc"
 )
+
+# A static job needs (bare name, or list of static names) is legitimate
+# and must pass; only ${{ }} interpolation of the dependency graph is
+# banned, because the expression lets caller/matrix context drop a
+# required upstream verification job from the graph before any
+# validating run script can screen it -- the same false-green loss the
+# job-level if: ban closes, through dependency removal rather than
+# whole-job gating.
+[
+  { "needs" => "lint" },
+  { "needs" => ["lint", "security"] }
+].each_with_index do |needs_job, idx|
+  assert_true(
+    audit_workflow_or_template_doc(
+      "static-needs-#{idx}",
+      valid_template_fixture.merge(
+        "jobs" => {
+          "verify" => valid_template_fixture.dig("jobs", "verify").merge(needs_job)
+        }
+      ),
+      require_workflow_call: false
+    ).empty?,
+    "static job needs #{idx} must pass audit_workflow_or_template_doc"
+  )
+end
 
 # Step-level if: gating optional cache/lint steps on inputs is legitimate
 # and must keep passing; only job-level if: (whole-job suppression) is banned.
@@ -1872,6 +1918,50 @@ assert_true(
       }
     ),
     "environment must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-needs-fromjson-inputs",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "needs" => "${{ fromJSON(inputs.needs) }}"
+        )
+      }
+    ),
+    "needs must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-needs-inputs-bare",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "needs" => "${{ inputs.needs }}"
+        )
+      }
+    ),
+    "needs must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-needs-array-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "needs" => ["lint", "${{ matrix.need }}"]
+        )
+      }
+    ),
+    "needs must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-needs-format-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "needs" => "${{ format('{0}', 'lint') }}"
+        )
+      }
+    ),
+    "needs must not interpolate unvalidated ${{ }} expressions"
   ],
   [
     "job-secrets-inherit",
