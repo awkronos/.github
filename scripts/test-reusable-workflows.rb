@@ -1028,7 +1028,49 @@ end
 # is spaceless, so it has no separator twin), and the shared
 # function already covers job-level reusable-call with: and
 # composite steps.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories].freeze
+# The build-push/AWS/setup-node spellings are the same network,
+# privilege, file-read and credential-delivery holes one input
+# name over from already-gated neighbours. First,
+# docker/build-push-action's `add-hosts:` ("List of a customs
+# host-to-IP mapping", extra /etc/hosts entries the build
+# containers resolve) is a network destination one input name
+# over from the already-gated `network:`/`driver:` pair -- a
+# caller-selected mapping redirects build-time host resolution
+# unscreened. Its `allow:` ("List of extra privileged
+# entitlement", e.g. `network.host,security.insecure`) selects
+# the privileged BuildKit entitlements the build runs with --
+# caller-selected privilege scope one input name over from the
+# already-gated `driver:` on the same action. Second,
+# configure-aws-credentials' `sts-endpoint:` ("Custom STS
+# endpoint URL... instead of the default AWS STS endpoint for
+# the region") is a network destination one input name over
+# from the already-gated `http-proxy:` -- every assume-role
+# call, and the minted credentials it returns, transit the
+# caller-chosen endpoint. Its `web-identity-token-file:` ("Use
+# the web identity token file from the provided file system
+# path in order to assume an IAM role using a web identity")
+# is a file-read destination one input name over from the
+# already-gated `secret-files:` -- the action reads the OIDC
+# token from a caller-selected path. Third, actions/setup-node's
+# `always-auth:` ("Set always-auth in npmrc") decides whether
+# the action writes registry auth to the .npmrc config -- the
+# credential-delivery toggle one input name over from the
+# already-gated `output-env-credentials:` on
+# configure-aws-credentials. All five passed this audit with
+# zero errors while the runner resolved build hosts, granted
+# privileged build entitlements, routed STS calls, read an OIDC
+# token, or wrote registry auth through caller-chosen names on
+# the shared self-hosted pool. All five now hold to the same
+# sanctioned set (static selections stay legitimate; a template
+# author pinning e.g. `allow: network.host` is a deliberate
+# gate, while a caller expression choosing it is unscreened
+# network/privilege selection); keys stay matched
+# case-insensitively, the hyphen/underscore twins (add_hosts,
+# sts_endpoint, web_identity_token_file, always_auth) derive
+# mechanically (`allow:` is spaceless, so it has no separator
+# twin), and the shared function already covers job-level
+# reusable-call with: and composite steps.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -1036,7 +1078,7 @@ ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-
 # cache_local_path/cache-local-path, sarif_file/sarif-file and
 # body_path/body-path pairs prove it), so every hyphen/underscore
 # variant of a listed destination key is held to the same sanctioned
-# set mechanically instead of lagging one twin per change (108
+# set mechanically instead of lagging one twin per change (112
 # remaining twins, e.g. registry_url, working_directory,
 # output_file, config_file, source_root, checkout-path). Matches
 # stay exact after downcasing, never substring or prefix matches,
@@ -1337,6 +1379,7 @@ CREDENTIAL_MATERIAL_WITH_KEYS_BASE = %w[
   mirror-token
   repo_token
   mvn-server-credentials mvn-server-repository-origins
+  external-repository-token
 ].freeze
 # The mirror-token input is the same credential hole one input name
 # over again, on the same two setup actions as the already-gated
@@ -1409,6 +1452,22 @@ CREDENTIAL_MATERIAL_WITH_KEYS_BASE = %w[
 # likewise an env-var-name alias on that action, is already in
 # the base list above as a material key (conservative) and is
 # not repeated here.
+# The CodeQL external-repository token is the same scanner-token
+# hole one action over from the already-gated trivy
+# `github-pat:`/`token-setup-trivy:` pair and the Scorecard
+# `repo_token:`: github/codeql-action/init spells its token for
+# fetching external config files and queries from a private
+# repository `external-repository-token:` (the exact input name
+# its action.yml documents -- "A token for fetching external
+# config files and queries if they reside in a private
+# repository"), so
+# `external-repository-token: ${{ inputs.repo-token }}`
+# delivered caller-supplied token material with zero errors
+# while the runner received it unscreened. It now holds to the
+# same presence ban; keys stay matched case-insensitively, the
+# hyphen/underscore twin (external_repository_token) derives
+# mechanically, and the shared function already covers
+# job-level reusable-call with: and composite steps.
 # Separator twins (see above): every hyphen/underscore variant of a
 # credential key below resolves to the same INPUT_* hand-off, so the
 # twins are included mechanically rather than enumerated one at a time.
@@ -3087,7 +3146,10 @@ assert_true(
   ["static-setup-java-mvn-destinations", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", { "mvn-repositories" => "central:https://repo.maven.apache.org/maven2:false", "mvn-plugin-repositories" => "plugins:https://repo.maven.apache.org/maven2:false", "mvn-mirrors" => "mirror:https://repo.maven.apache.org/maven2:central" }],
   ["static-build-push-iidfile-metadata-file", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "iidfile" => "./image-id.txt", "metadata-file" => "./build-metadata.json" }],
   ["static-aws-output-env-credentials", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", { "output-env-credentials" => "true" }],
-  ["static-setup-dotnet-cache-package-directories", "actions/setup-dotnet@0057852bfaa89a56745cba8c7296529d2fc39830", { "cache-package-directories" => "~/.nuget/packages" }]
+  ["static-setup-dotnet-cache-package-directories", "actions/setup-dotnet@0057852bfaa89a56745cba8c7296529d2fc39830", { "cache-package-directories" => "~/.nuget/packages" }],
+  ["static-build-push-add-hosts-allow", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "add-hosts" => "docker:10.180.0.1", "allow" => "network.host" }],
+  ["static-aws-sts-endpoint-web-identity-token-file", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", { "sts-endpoint" => "https://sts.amazonaws.com", "web-identity-token-file" => "/run/secrets/oidc-token" }],
+  ["static-setup-node-always-auth", "actions/setup-node@0057852bfaa89a56745cba8c7296529d2fc39830", { "always-auth" => "true" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -8965,6 +9027,53 @@ SETUP_JAVA_CREDENTIAL_FIXTURES.each do |case_name, uses, key, twin, static_value
   )
 end
 
+# Self-test the codeql external-repository token spelling:
+# github/codeql-action/init's `external-repository-token:` ("A token
+# for fetching external config files and queries if they reside in
+# a private repository in the same GitHub instance that is running
+# this action") is caller-supplied credential material written to
+# the shared runner by the action before any validating run:
+# script can screen it -- the `token:` hole one input name over
+# from the already-gated `token:`/`github-token:` on the same
+# action. Prove the spelling is flagged BY PRESENCE (static and
+# interpolated alike, matching the repo_token precedent) at step,
+# job and composite level, in both separator spellings and in any
+# case.
+CODEQL_CREDENTIAL_FIXTURES = [
+  ["codeql-external-repository-token", "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "external-repository-token", "external_repository_token", "ghp_exampletoken"]
+].freeze
+CODEQL_CREDENTIAL_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  [
+    ["step-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.repo-token }}" } }, key],
+    ["step-static-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key => static_value } }, key],
+    ["step-twin-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { twin => "${{ matrix.repo-token }}" } }, twin],
+    ["step-case-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key.upcase => static_value } }, key]
+  ].each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("must not specify credential-material with: #{expected_key}:") },
+      "validator self-test #{sub_name} must catch credential-material with: #{expected_key}, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.repo-token }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("must not specify credential-material with: #{key}:") },
+    "validator self-test job-with-#{case_name} must catch credential-material with: #{key}, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.repo-token }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("must not specify credential-material with: #{key}:") },
+    "validator self-test composite-#{case_name} must catch credential-material with: #{key}, got #{errs.inspect}"
+  )
+end
+
 # Self-test the build-push/AWS/setup-dotnet destination spellings:
 # docker/build-push-action's `iidfile:` ("Path to the file to write
 # image ID to") and `metadata-file:` ("Path to the file to write
@@ -8992,6 +9101,79 @@ BUILD_PUSH_AWS_DOTNET_DESTINATION_FIXTURES = [
   ["setup-dotnet-cache-package-directories", "actions/setup-dotnet@0057852bfaa89a56745cba8c7296529d2fc39830", "cache-package-directories", "cache_package_directories", "~/.nuget/packages"]
 ].freeze
 BUILD_PUSH_AWS_DOTNET_DESTINATION_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  step_cases = [["step-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.destination }}" } }, key]]
+  step_cases << ["step-twin-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { twin => "${{ matrix.destination }}" } }, twin] if twin
+  step_cases.each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("with: #{expected_key} must not interpolate unvalidated ${{ }} expressions") },
+      "validator self-test #{sub_name} must catch with: #{expected_key} interpolation, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.destination }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test job-with-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.destination }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test composite-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  static_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+      "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => static_value } }]
+    ) }
+  )
+  assert_true(
+    audit_workflow_or_template_doc("static-#{case_name}-ok", static_doc, require_workflow_call: false).empty?,
+    "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Self-test the build-push/AWS/setup-node destination spellings:
+# docker/build-push-action's `add-hosts:` ("List of a customs
+# host-to-IP mapping", e.g. `docker:10.180.0.1` -- the extra
+# /etc/hosts entries the build containers resolve) is a network
+# destination one input name over from the already-gated
+# `network:`/`driver:` pair -- a caller-selected mapping redirects
+# build-time host resolution unscreened. Its `allow:` ("List of
+# extra privileged entitlement", e.g. `network.host,security.
+# insecure`) selects the privileged BuildKit entitlements the
+# build runs with -- caller-selected privilege scope one input
+# name over from the already-gated `driver:` on the same action.
+# configure-aws-credentials' `sts-endpoint:` ("Custom STS endpoint
+# URL... instead of the default AWS STS endpoint for the region")
+# is a network destination one input name over from the
+# already-gated `http-proxy:` -- every assume-role call, and the
+# minted credentials it returns, transit the caller-chosen
+# endpoint. Its `web-identity-token-file:` ("Use the web identity
+# token file from the provided file system path in order to assume
+# an IAM role using a web identity") is a file-read destination
+# one input name over from the already-gated `secret-files:` --
+# the action reads the OIDC token from a caller-selected path.
+# And actions/setup-node's `always-auth:` ("Set always-auth in
+# npmrc") decides whether the action writes registry auth to the
+# .npmrc config -- the credential-delivery toggle one input name
+# over from the already-gated `output-env-credentials:` on
+# configure-aws-credentials. Prove each spelling is flagged at
+# step, job and composite level, in both separator spellings, and
+# that a static selection stays legitimate.
+BUILD_PUSH_AWS_DESTINATION_FIXTURES = [
+  ["build-push-add-hosts", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "add-hosts", "add_hosts", "docker:10.180.0.1"],
+  ["build-push-allow", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "allow", nil, "network.host"],
+  ["aws-sts-endpoint", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "sts-endpoint", "sts_endpoint", "https://sts.amazonaws.com"],
+  ["aws-web-identity-token-file", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "web-identity-token-file", "web_identity_token_file", "/run/secrets/oidc-token"],
+  ["setup-node-always-auth", "actions/setup-node@0057852bfaa89a56745cba8c7296529d2fc39830", "always-auth", "always_auth", "true"]
+].freeze
+BUILD_PUSH_AWS_DESTINATION_FIXTURES.each do |case_name, uses, key, twin, static_value|
   step_cases = [["step-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.destination }}" } }, key]]
   step_cases << ["step-twin-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { twin => "${{ matrix.destination }}" } }, twin] if twin
   step_cases.each do |sub_name, step, expected_key|
