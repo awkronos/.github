@@ -180,6 +180,50 @@ def working_directory_interpolation_errors(label, wd_value, allowed_exprs, conte
   ["#{label}: #{context} working-directory must not interpolate unvalidated ${{ }} expressions (caller-controlled working-directory selects the directory that launches the step, before any validating run script can screen it)"]
 end
 
+# Action `with:` inputs that name a filesystem destination (`path:`,
+# `dest:`, `cache-local-path:`, `tool-dir:`, `tool-bin-dir:`) are
+# evaluated by the runner before the action process starts, with no
+# chance for a validating run: script to screen the value -- the same
+# pre-action hole already banned for step env on uses: steps and for
+# checkout's own `path:` (which is forbidden outright there because no
+# checkout needs it), one field over. A caller/matrix-selected
+# destination (`path: ${{ inputs.cache-path }}` on an actions/cache
+# step, `dest: ${{ inputs.dest }}` on pnpm/action-setup,
+# `cache-local-path:`/`tool-dir:`/`tool-bin-dir:` on setup-uv, or a
+# `format(...)`/event expression in any of them) therefore makes the
+# action restore/save/install into a sibling job's workspace or
+# runner-temp on the shared self-hosted pool while this audit saw only
+# benign wiring. Keys are matched case-insensitively (action input
+# names are case-insensitive, exactly like the checkout keys above).
+# Static destinations stay legitimate, as do the sanctioned workspace /
+# runner-temp / inputs.working-directory compositions every shared
+# reusable already uses (`${{ runner.temp }}/uv-cache`,
+# `${{ inputs.working-directory }}/.build`, including multiline cache
+# paths whose every line is sanctioned) -- the same sanctioned set as
+# defaults.run working-directory, whose input default the per-workflow
+# contracts pin to ".". Non-destination with: wiring stays legitimate:
+# cache `key:`/`restore-keys:` and `cache-dependency-path:` are not
+# destinations (the latter is not an exact destination key) and keep
+# their existing sanctioned interpolations.
+ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir].freeze
+
+def action_with_destination_errors(label, with_node, context)
+  return [] unless with_node.is_a?(Hash)
+
+  with_node.filter_map do |key, value|
+    canonical = key.to_s.downcase
+    next unless ACTION_WITH_DESTINATION_KEYS.include?(canonical)
+
+    flagged = collect_strings(value).any? do |s|
+      stripped = SANCTIONED_DEFAULTS_WORKING_DIRECTORY_EXPRS.reduce(s.to_s) { |acc, expr| acc.gsub(expr, "") }
+      stripped.include?("${{")
+    end
+    next unless flagged
+
+    "#{label}: #{context} with: #{canonical} must not interpolate unvalidated ${{ }} expressions (caller-selected action destination writes/restores outside the job workspace on the shared self-hosted runner, before any validating run script can screen it)"
+  end
+end
+
 # `timeout-minutes:` is evaluated by the runner before a job/step starts
 # (and holds the runner slot for its whole lifetime), exactly like the
 # shell:/working-directory:/runs-on: fields already gated above -- yet it
@@ -709,6 +753,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
           if step_env.is_a?(Hash) && step_env.values.any? { |v| v.to_s.include?("${{") }
             errors << "#{label}: step #{step["name"].inspect} env must not interpolate unvalidated ${{ }} expressions on an action (uses:) step"
           end
+          errors.concat(action_with_destination_errors(label, step["with"], "step #{step["name"].inspect}"))
         end
         # GitHub resolves owner/repo case-insensitively, so detect checkout
         # case-insensitively or Actions/Checkout@<sha> bypasses this gate.
@@ -824,6 +869,7 @@ def audit_composite_action_doc(label, data)
       if step_env.is_a?(Hash) && step_env.values.any? { |v| v.to_s.include?("${{") }
         errors << "#{label}: step #{step["name"].inspect} env must not interpolate unvalidated ${{ }} expressions on an action (uses:) step"
       end
+      errors.concat(action_with_destination_errors(label, step["with"], "step #{step["name"].inspect}"))
     end
     if step["uses"].to_s.downcase.start_with?("actions/checkout@") && step.dig("with", "persist-credentials") != false
       errors << "#{label}: step #{step["name"].inspect} actions/checkout must set persist-credentials: false"
@@ -1266,6 +1312,39 @@ assert_true(
   ).empty?,
   "sanctioned defaults.run.working-directory ${{ inputs.working-directory }} must pass audit_workflow_or_template_doc"
 )
+
+# Static and sanctioned-expression action with: destination values are
+# legitimate and must pass: a static cache path, the runner.temp /
+# github.workspace destinations every shared reusable wires setup-uv,
+# pnpm/action-setup and actions/cache to, and the sanctioned
+# ${{ inputs.working-directory }} composition the Swift cache path uses
+# (whose input default the per-workflow contracts pin to "."). Non-
+# destination with: wiring stays legitimate too -- cache key/restore-keys
+# and cache-dependency-path interpolation are not filesystem destinations
+# and must not be flagged by the destination gate.
+[
+  ["static-cache-path", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", { "path" => "dist", "key" => "static-key" }],
+  ["runner-temp-destinations", "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", { "cache-local-path" => "${{ runner.temp }}/uv-cache", "tool-dir" => "${{ runner.temp }}/uv-tools", "tool-bin-dir" => "${{ runner.temp }}/uv-tool-bin" }],
+  ["runner-temp-cache-path", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", { "path" => "${{ runner.temp }}/pip-cache\n${{ runner.temp }}/uv-cache", "key" => "python-${{ inputs.cache }}-${{ runner.arch }}" }],
+  ["workspace-destination", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", { "path" => "${{ github.workspace }}/dist" }],
+  ["inputs-working-directory-destination", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", { "path" => "${{ inputs.working-directory }}/.build" }],
+  ["cache-dependency-path-not-a-destination", "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", { "cache-dependency-path" => "${{ inputs.cache-dependency-path }}" }]
+].each do |case_name, action_uses, with_inputs|
+  assert_true(
+    audit_workflow_or_template_doc(
+      case_name,
+      valid_template_fixture.merge(
+        "jobs" => {
+          "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+            "steps" => [{ "name" => "Setup", "uses" => action_uses, "with" => with_inputs }]
+          )
+        }
+      ),
+      require_workflow_call: false
+    ).empty?,
+    "sanctioned action with: destination #{case_name} must pass audit_workflow_or_template_doc"
+  )
+end
 
 # Uppercase checkout spelling with persist-credentials: false is compliant.
 uppercase_ok = valid_template_fixture.merge(
@@ -2230,6 +2309,116 @@ assert_true(
       }
     ),
     "must use canonical lowercase"
+  ],
+  [
+    "cache-path-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Cache", "uses" => "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "path" => "${{ inputs.cache-path }}", "key" => "static-key" } }]
+        )
+      }
+    ),
+    "with: path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "cache-path-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Cache", "uses" => "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "path" => "${{ matrix.cache-path }}" } }]
+        )
+      }
+    ),
+    "with: path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "cache-path-multiline-unsanctioned-line",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Cache", "uses" => "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "path" => "${{ runner.temp }}/pip-cache\n${{ inputs.other-path }}" } }]
+        )
+      }
+    ),
+    "with: path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-dest-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup pnpm", "uses" => "pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1", "with" => { "dest" => "${{ inputs.dest }}" } }]
+        )
+      }
+    ),
+    "with: dest must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-uv-cache-local-path-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Install uv", "uses" => "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "with" => { "cache-local-path" => "${{ inputs.cache-local-path }}" } }]
+        )
+      }
+    ),
+    "with: cache-local-path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-uv-tool-dir-format-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Install uv", "uses" => "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "with" => { "tool-dir" => "${{ format('{0}/tools', 'x') }}" } }]
+        )
+      }
+    ),
+    "with: tool-dir must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-uv-tool-bin-dir-event-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Install uv", "uses" => "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "with" => { "tool-bin-dir" => "${{ github.event.pull_request.title }}" } }]
+        )
+      }
+    ),
+    "with: tool-bin-dir must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "action-with-path-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Cache", "uses" => "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "Path" => "${{ inputs.p }}" } }]
+        )
+      }
+    ),
+    "with: path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "action-with-dest-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup pnpm", "uses" => "pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1", "with" => { "DEST" => "${{ inputs.d }}" } }]
+        )
+      }
+    ),
+    "with: dest must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "action-with-path-array-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Cache", "uses" => "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "path" => ["${{ inputs.p }}"] } }]
+        )
+      }
+    ),
+    "with: path must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -2863,6 +3052,17 @@ assert_true(
   ).empty?,
   "composite step with static timeout-minutes within 1..60 must pass audit_composite_action_doc"
 )
+assert_true(
+  audit_composite_action_doc(
+    "valid-composite-destination.yml",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Cache", "uses" => "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "path" => "${{ runner.temp }}/cache", "key" => "static-key" } }]
+      )
+    )
+  ).empty?,
+  "composite step with sanctioned ${{ runner.temp }} action with: destination must pass audit_composite_action_doc"
+)
 
 [
   [
@@ -3053,6 +3253,24 @@ assert_true(
       )
     ),
     "timeout-minutes must be an integer in 1..60 or the sanctioned ${{ inputs.timeout-minutes }} expression"
+  ],
+  [
+    "composite-cache-path-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Cache", "uses" => "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "path" => "${{ inputs.cache-path }}" } }]
+      )
+    ),
+    "with: path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-setup-dest-case-variant",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Setup", "uses" => "pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1", "with" => { "Dest" => "${{ inputs.dest }}" } }]
+      )
+    ),
+    "with: dest must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
