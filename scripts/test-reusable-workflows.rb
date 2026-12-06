@@ -180,6 +180,66 @@ def yaml_boolean_synonym_errors(label, raw)
   ["#{label}: persist-credentials must be the canonical false (YAML 1.1 no/off are parsed as false by this audit but handed to checkout as strings by the platform, evading the credential-persistence gate)"]
 end
 
+# Duplicate mapping keys are the same parser-ambiguity class one shape
+# over. Psych resolves duplicates last-wins, so a template spelling
+# `uses: evil/action@v1` followed by `uses: actions/checkout@<sha>` (or
+# `run: echo ${{ inputs.cmd }}` followed by a clean `run:`, a
+# `permissions: {contents: write}` before a read one, a main-cancelling
+# `concurrency:` before a SHA-keyed one) parses as the benign value and
+# passes every parsed gate below -- while any consumer that resolves
+# duplicates first-wins executes the evil value. The parsed audit alone
+# cannot prove which value the platform executes, so duplicate keys in
+# any mapping are rejected outright at the raw AST level, alongside the
+# tab and YAML 1.1 synonym bans. Keys are compared by scalar value, so a
+# quoted duplicate (`"uses":` before `uses:`) is caught too; YAML 1.1
+# boolean spellings normalize to one token so the `on:`/`true:` aliasing
+# this audit already recognizes (see workflow_on) cannot be duplicated
+# either. Non-scalar keys cannot be structural workflow keys and are
+# skipped; unparseable input is rejected by safe_load before this scan
+# runs on real files, so a syntax error here returns no flags.
+YAML11_TRUE_KEY_RE = /\A(?:yes|true|on)\z/i.freeze
+YAML11_FALSE_KEY_RE = /\A(?:no|false|off)\z/i.freeze
+
+def duplicate_key_normalized(key)
+  return nil unless key.is_a?(Psych::Nodes::Scalar)
+
+  value = key.value.to_s
+  return "bool:true" if value.match?(YAML11_TRUE_KEY_RE)
+  return "bool:false" if value.match?(YAML11_FALSE_KEY_RE)
+
+  value
+end
+
+def duplicate_keys_in_node?(node)
+  case node
+  when Psych::Nodes::Mapping
+    seen = {}
+    node.children.each_slice(2) do |key, value|
+      normalized = duplicate_key_normalized(key)
+      return true if normalized && seen[normalized]
+
+      seen[normalized] = true if normalized
+      return true if duplicate_keys_in_node?(key) || duplicate_keys_in_node?(value)
+    end
+    false
+  when Psych::Nodes::Sequence, Psych::Nodes::Document
+    node.children.any? { |child| duplicate_keys_in_node?(child) }
+  else
+    false
+  end
+end
+
+def duplicate_key_errors(label, raw)
+  flagged = begin
+    duplicate_keys_in_node?(Psych.parse(raw.to_s))
+  rescue Psych::SyntaxError
+    false
+  end
+  return [] unless flagged
+
+  ["#{label}: duplicate mapping keys are forbidden (duplicate keys resolve differently across YAML parsers -- this audit's Psych keeps the last value -- so the surviving value cannot be proven to be the one the platform executes)"]
+end
+
 # Validates SHA-keyed main concurrency, least-privilege permissions, 40-hex SHA action pins,
 # self-hosted runner labels, and zero inline ${{ }} in any `run:` block. Returns an array of violations.
 def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
@@ -1323,6 +1383,125 @@ end
   )
 end
 
+# Self-test the duplicate-mapping-key raw scan: Psych resolves duplicate
+# keys last-wins (proven below), so a step spelling `uses: evil/action@v1`
+# followed by `uses: actions/checkout@<sha>` parses as the pinned checkout
+# and passes the parsed audit alone -- while any consumer that resolves
+# duplicates first-wins would execute the evil action. The parsed audit
+# alone cannot prove which value the platform executes (the same
+# parser-ambiguity class as the YAML 1.1 synonym ban above), so the raw
+# AST scan rejects duplicate keys in any mapping outright. Prove each
+# shape passes the parsed audit alone yet is flagged by the raw scan, and
+# that distinct keys (including case-distinct env names and a lone
+# boolean-word key) stay clean.
+assert_true(
+  YAML.safe_load("a: 1\na: 2\n", aliases: false) == { "a" => 2 },
+  "Psych must resolve duplicate keys last-wins (the parser behavior the duplicate scan defends against)"
+)
+
+DUPLICATE_BASE_TEMPLATE = <<~'YAML'
+  name: Template Fixture
+  on: [push]
+  concurrency:
+    group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+    cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  permissions:
+    contents: read
+  jobs:
+    verify:
+      permissions:
+        contents: read
+      runs-on: [self-hosted, macOS, ARM64, light, ci-pool]
+      steps:
+        - name: Checkout
+          uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+          with:
+            persist-credentials: false
+YAML
+
+# NOTE: DUPLICATE_BASE_TEMPLATE is squiggly-dedented, so `steps:` sits at
+# 4 spaces (items at 6, step keys at 8) in the built fixture strings.
+def with_steps(template, step_lines)
+  template.sub(
+    /    steps:\n(?:.*\n)*\z/,
+    "    steps:\n#{step_lines.join("\n")}\n"
+  )
+end
+
+PINNED_CHECKOUT_USES = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+
+{
+  "duplicate-uses-evil-first" => with_steps(
+    DUPLICATE_BASE_TEMPLATE,
+    [
+      "      - name: Checkout",
+      "        uses: evil/action@v1",
+      "        uses: #{PINNED_CHECKOUT_USES}",
+      "        with:",
+      "          persist-credentials: false"
+    ]
+  ),
+  "duplicate-uses-quoted-evil-first" => with_steps(
+    DUPLICATE_BASE_TEMPLATE,
+    [
+      "      - name: Checkout",
+      '        "uses": evil/action@v1',
+      "        uses: #{PINNED_CHECKOUT_USES}",
+      "        with:",
+      "          persist-credentials: false"
+    ]
+  ),
+  "duplicate-run-interpolation-first" => with_steps(
+    DUPLICATE_BASE_TEMPLATE,
+    [
+      "      - name: Check",
+      "        run: echo ${{ inputs.cmd }}",
+      '        run: "true"'
+    ]
+  ),
+  "duplicate-permissions-write-first" => DUPLICATE_BASE_TEMPLATE.sub(
+    "permissions:\n  contents: read\njobs:",
+    "permissions:\n  contents: write\npermissions:\n  contents: read\njobs:"
+  ),
+  "duplicate-concurrency-cancel-first" => DUPLICATE_BASE_TEMPLATE.sub(
+    "concurrency:\n  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}\n  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}",
+    "concurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\nconcurrency:\n  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}\n  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}"
+  ),
+  "duplicate-with-flow-persist" => with_steps(
+    DUPLICATE_BASE_TEMPLATE,
+    [
+      "      - name: Checkout",
+      "        uses: #{PINNED_CHECKOUT_USES}",
+      "        with: {persist-credentials: true, persist-credentials: false}"
+    ]
+  ),
+  "duplicate-on-true-alias" => DUPLICATE_BASE_TEMPLATE.sub("on: [push]", "on: [push]\ntrue: [pull_request]")
+}.each do |shape_name, raw_bad|
+  parsed = YAML.safe_load(raw_bad, aliases: false)
+  parsed_errs = audit_workflow_or_template_doc("duplicate-#{shape_name}", parsed, require_workflow_call: false)
+  assert_true(
+    parsed_errs.empty?,
+    "duplicate shape #{shape_name} must pass the parsed audit alone (proves the gap), got #{parsed_errs.inspect}"
+  )
+  raw_errs = duplicate_key_errors("duplicate-#{shape_name}", raw_bad)
+  assert_true(
+    raw_errs.any? { |e| e.include?("duplicate") },
+    "duplicate shape #{shape_name} must be flagged by the raw scan, got #{raw_errs.inspect}"
+  )
+end
+
+{
+  "distinct-env-case" => "env:\n  FOO: 1\n  foo: 2\n",
+  "lone-boolean-word-key" => "with:\n  on: x\n",
+  "lone-quoted-on-key" => "\"on\": x\n",
+  "distinct-keys" => "name: X\non: [push]\njobs: {}\n"
+}.each do |shape_name, raw_ok|
+  assert_true(
+    duplicate_key_errors("duplicate-#{shape_name}", raw_ok).empty?,
+    "distinct keys #{shape_name} must pass the raw scan"
+  )
+end
+
 # Self-test the composite action validator so its checkout-credential and pin gates stay
 # non-vacuous even though today's hosted-lean-build action never checks out.
 valid_composite_fixture = YAML.safe_load(<<~YAML, aliases: false)
@@ -1505,7 +1684,7 @@ if Dir.exist?(TEMPLATES_DIR)
     tpl_raw = File.read(tpl_path)
     assert_true(!tpl_raw.match?(/^\s*\t/), "#{rel_tpl}: tab indentation is forbidden in YAML")
     tpl_doc = YAML.safe_load(tpl_raw, aliases: false)
-    errs = yaml_boolean_synonym_errors(rel_tpl, tpl_raw) + audit_workflow_or_template_doc(rel_tpl, tpl_doc, require_workflow_call: false)
+    errs = yaml_boolean_synonym_errors(rel_tpl, tpl_raw) + duplicate_key_errors(rel_tpl, tpl_raw) + audit_workflow_or_template_doc(rel_tpl, tpl_doc, require_workflow_call: false)
     assert_true(errs.empty?, errs.join("\n"))
   end
 end
@@ -1518,7 +1697,7 @@ action_files.each do |action_path|
   rel_action = action_path.sub("#{ROOT}/", "")
   action_raw = File.read(action_path)
   action_doc = YAML.safe_load(action_raw, aliases: false)
-  errs = yaml_boolean_synonym_errors(rel_action, action_raw) + audit_composite_action_doc(rel_action, action_doc)
+  errs = yaml_boolean_synonym_errors(rel_action, action_raw) + duplicate_key_errors(rel_action, action_raw) + audit_composite_action_doc(rel_action, action_doc)
   assert_true(errs.empty?, errs.join("\n"))
 end
 
@@ -1546,7 +1725,7 @@ all_workflow_files.each do |name|
   data = YAML.safe_load(raw, aliases: false)
   parsed[name] = data
 
-  errs = yaml_boolean_synonym_errors(name, raw) + audit_workflow_or_template_doc(name, data, require_workflow_call: true)
+  errs = yaml_boolean_synonym_errors(name, raw) + duplicate_key_errors(name, raw) + audit_workflow_or_template_doc(name, data, require_workflow_call: true)
   assert_true(errs.empty?, errs.join("\n"))
 
   inputs = workflow_inputs(data)
