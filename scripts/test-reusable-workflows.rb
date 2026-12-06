@@ -1259,6 +1259,53 @@ def yaml_merge_alias_errors(label, raw)
   ["#{label}: YAML merge keys (<<) and aliases (*name) are forbidden (merge keys and aliases resolve differently across YAML parsers -- this audit's Psych merges inline <<: mappings explicit-wins and the harness loader rejects aliases outright -- so the surviving value cannot be proven to be the one the platform executes, the same parser-ambiguity class as duplicate keys)"]
 end
 
+# Job/workflow outputs are the same credential channel one shape over
+# from the reusable-call secrets: mapping gated above, through a field
+# this audit never inspected at all. A job spelling
+# `outputs: {token: "${{ secrets.TOKEN }}"}` (or a partial
+# `prefix-${{ secrets.TOKEN }}`, a format()-wrapped
+# `${{ format('{0}', secrets.TOKEN) }}`, a case-variant
+# `${{ Secrets.TOKEN }}`, a bracket `${{ secrets['TOKEN'] }}` or the
+# job's own `${{ github.token }}`) publishes a masked secret into a
+# plaintext output: every dependent job reads it via
+# `needs.<job>.outputs.token` -- including jobs that never declared
+# the environment holding that secret -- and a reusable workflow
+# re-publishes it to its caller through
+# `on.workflow_call.outputs.<name>.value`, all before any validating
+# run: script can screen it and outside the masking the secrets:
+# channel preserves. Values are scanned as whole strings (collect_
+# strings), so partial and wrapped shapes reach the same published
+# output; the match is case-insensitive because the expression
+# contexts resolve case-insensitively. Static outputs and step-output
+# forwarding (`${{ steps.build.outputs.version }}`, partial
+# compositions of it, `${{ github.sha }}`) stay legitimate: they
+# publish run data, never credential material. The same rule holds
+# for defined outputs (`on.workflow_call.outputs` and composite
+# `outputs:`, whose values live under each definition's `value:` key)
+# via defined_outputs_secret_reference_errors.
+SECRET_CONTEXT_REFERENCE_RE = /(?:\bsecrets\b|\bgithub\s*(?:\.\s*token\b|\[\s*['"]?token['"]?\s*\]))/i.freeze
+
+def outputs_secret_reference_errors(label, outputs_node, context)
+  return [] unless outputs_node.is_a?(Hash)
+
+  outputs_node.filter_map do |output_name, output_value|
+    next unless collect_strings(output_value).any? { |s| s.match?(SECRET_CONTEXT_REFERENCE_RE) }
+
+    "#{label}: #{context} outputs #{output_name.inspect} must not reference secrets context (publishing a masked secret or github.token into a plaintext output exposes it to every dependent job and to the workflow caller, bypassing masking and the secrets: channel)"
+  end
+end
+
+def defined_outputs_secret_reference_errors(label, outputs_node, context)
+  return [] unless outputs_node.is_a?(Hash)
+
+  outputs_node.filter_map do |output_name, output_def|
+    next unless output_def.is_a?(Hash) && output_def.key?("value")
+    next unless collect_strings(output_def["value"]).any? { |s| s.match?(SECRET_CONTEXT_REFERENCE_RE) }
+
+    "#{label}: #{context} outputs #{output_name.inspect} must not reference secrets context (publishing a masked secret or github.token into a plaintext output exposes it to every dependent job and to the workflow caller, bypassing masking and the secrets: channel)"
+  end
+end
+
 # Validates SHA-keyed main concurrency, least-privilege permissions, 40-hex SHA action pins,
 # self-hosted runner labels, and zero inline ${{ }} in any `run:` block. Returns an array of violations.
 def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
@@ -1277,6 +1324,16 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
     unless on_cfg.is_a?(Hash) && on_cfg.keys == ["workflow_call"]
       errors << "#{label}: must trigger exclusively on workflow_call"
     end
+  end
+
+  # Defined workflow outputs (on.workflow_call.outputs.<name>.value)
+  # re-publish job outputs to the workflow caller, so they are the
+  # same plaintext secrets channel as job outputs below, one level up:
+  # a value referencing secrets context publishes a masked secret to
+  # the caller with no masking and no validating run script in scope.
+  workflow_call_cfg = (data["on"] || data[true])
+  if workflow_call_cfg.is_a?(Hash) && workflow_call_cfg["workflow_call"].is_a?(Hash)
+    errors.concat(defined_outputs_secret_reference_errors(label, workflow_call_cfg["workflow_call"]["outputs"], "workflow_call"))
   end
 
   if data["permissions"] != { "contents" => "read" }
@@ -1562,6 +1619,13 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
           errors << "#{label}: job #{job_id} secrets mapping values must be secrets-context references, got #{secret_name.inspect} => #{secret_value.inspect} (a caller/matrix-selected or static secrets value forwards unmasked credential material to the callee, bypassing the with: credential gate through the secrets channel)"
         end
       end
+      # Job outputs publish evaluated values to every dependent job
+      # (and, for a reusable workflow, to its caller), so an outputs
+      # value referencing secrets context moves a masked secret into
+      # a plaintext channel the secrets: mapping gate cannot see --
+      # the same credential hole one field over, through a field this
+      # audit previously never inspected.
+      errors.concat(outputs_secret_reference_errors(label, job["outputs"], "job #{job_id}"))
       steps = job["steps"].to_a
       steps.each do |step|
         errors.concat(case_variant_errors(label, step, STEP_STRUCTURAL_KEYS, "step #{step["name"].inspect}"))
@@ -1732,6 +1796,10 @@ def audit_composite_action_doc(label, data)
   if collect_strings(data).any? { |s| s.match?(HOSTED_RUNNER_RE) }
     errors << "#{label}: must not contain hosted-runner references"
   end
+  # Composite outputs publish evaluated values to every calling job,
+  # so a value referencing secrets context is the same plaintext
+  # secrets channel as job outputs in workflows, one level down.
+  errors.concat(defined_outputs_secret_reference_errors(label, data["outputs"], "composite action"))
   steps = data.dig("runs", "steps").to_a
   if steps.empty?
     errors << "#{label}: composite action must declare steps"
@@ -2064,6 +2132,45 @@ assert_true(
     require_workflow_call: false
   ).empty?,
   "secrets mapping value forwarding whole github.token must pass audit_workflow_or_template_doc"
+)
+
+# Static and step-output job/workflow outputs (versions, URLs, checksums)
+# are legitimate and must pass; only outputs publishing a secrets-context
+# reference are banned, because they move a masked secret into a plaintext
+# output every dependent job (and, for a reusable workflow, the caller) can
+# read -- the leak channel the secrets mapping value gate cannot see.
+[
+  { "version" => "1.2.3" },
+  { "version" => "${{ steps.build.outputs.version }}" },
+  { "version" => "rel-${{ steps.build.outputs.version }}" },
+  { "sha" => "${{ github.sha }}" }
+].each_with_index do |outputs, idx|
+  assert_true(
+    audit_workflow_or_template_doc(
+      "static-job-outputs-#{idx}",
+      valid_template_fixture.merge(
+        "jobs" => {
+          "verify" => valid_template_fixture.dig("jobs", "verify").merge("outputs" => outputs)
+        }
+      ),
+      require_workflow_call: false
+    ).empty?,
+    "static/step-output job outputs #{idx} must pass audit_workflow_or_template_doc"
+  )
+end
+assert_true(
+  audit_workflow_or_template_doc(
+    "static-workflow-call-outputs",
+    valid_template_fixture.merge(
+      "on" => {
+        "workflow_call" => {
+          "outputs" => { "version" => { "description" => "Release version", "value" => "${{ jobs.verify.outputs.version }}" } }
+        }
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "workflow_call outputs forwarding a job output must pass audit_workflow_or_template_doc"
 )
 
 # Static top-level env (no expression interpolation) is legitimate and must pass.
@@ -3236,6 +3343,71 @@ assert_true(
       }
     ),
     "secrets mapping values must be secrets-context references"
+  ],
+  [
+    "job-outputs-secrets-value",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("outputs" => { "token" => "${{ secrets.TOKEN }}" })
+      }
+    ),
+    "must not reference secrets context"
+  ],
+  [
+    "job-outputs-partial-secrets-value",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("outputs" => { "token" => "prefix-${{ secrets.TOKEN }}" })
+      }
+    ),
+    "must not reference secrets context"
+  ],
+  [
+    "job-outputs-format-secrets-value",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("outputs" => { "token" => "${{ format('{0}', secrets.TOKEN) }}" })
+      }
+    ),
+    "must not reference secrets context"
+  ],
+  [
+    "job-outputs-case-variant-secrets-value",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("outputs" => { "token" => "${{ Secrets.TOKEN }}" })
+      }
+    ),
+    "must not reference secrets context"
+  ],
+  [
+    "job-outputs-bracket-secrets-value",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("outputs" => { "token" => "${{ secrets['TOKEN'] }}" })
+      }
+    ),
+    "must not reference secrets context"
+  ],
+  [
+    "job-outputs-github-token-value",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("outputs" => { "token" => "${{ github.token }}" })
+      }
+    ),
+    "must not reference secrets context"
+  ],
+  [
+    "workflow-call-outputs-secrets-value",
+    valid_template_fixture.merge(
+      "on" => {
+        "workflow_call" => {
+          "outputs" => { "token" => { "description" => "Published token", "value" => "${{ secrets.TOKEN }}" } }
+        }
+      }
+    ),
+    "must not reference secrets context"
   ],
   [
     "job-continue-on-error-true",
@@ -6903,6 +7075,15 @@ assert_true(
   ).empty?,
   "composite step with a static github-script script: must pass audit_composite_action_doc"
 )
+assert_true(
+  audit_composite_action_doc(
+    "valid-composite-outputs.yml",
+    valid_composite_fixture.merge(
+      "outputs" => { "version" => { "description" => "Release version", "value" => "${{ steps.build.outputs.version }}" } }
+    )
+  ).empty?,
+  "composite outputs forwarding a step output must pass audit_composite_action_doc"
+)
 
 [
   [
@@ -7624,6 +7805,20 @@ assert_true(
       )
     ),
     "with: lake-package-directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-outputs-secrets-value",
+    valid_composite_fixture.merge(
+      "outputs" => { "token" => { "description" => "Published token", "value" => "${{ secrets.TOKEN }}" } }
+    ),
+    "must not reference secrets context"
+  ],
+  [
+    "composite-outputs-github-token-value",
+    valid_composite_fixture.merge(
+      "outputs" => { "token" => { "description" => "Published token", "value" => "${{ github.token }}" } }
+    ),
+    "must not reference secrets context"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
