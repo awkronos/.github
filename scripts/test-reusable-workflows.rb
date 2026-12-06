@@ -835,7 +835,65 @@ end
 # (cosign_release, output_dir) derive mechanically, and the
 # shared function already covers job-level reusable-call with:
 # and composite steps.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir].freeze
+# The execution/credential-delivery toggle spellings are the same
+# unscreened-selection hole one input name over from already-
+# gated neighbours, on eight more pinned actions, and several are
+# boolean toggles of the exact shape already held for build-push
+# (push:/load:/pull:) and lean-action (build:/test:/lint:).
+# pnpm/action-setup's `run_install:` runs `pnpm install` -- which
+# executes the workspace lifecycle scripts -- in a step whose
+# only job is toolchain setup, one input name over from the
+# already-gated `dest:`/`package_json_file:` on the same action,
+# so `run_install: ${{ inputs.install }}` turned a setup step
+# into dependency installation unscreened. astral-sh/setup-uv's
+# `enable-cache:` turns on the actions/cache restore/save of the
+# already-gated `cache-local-path:` directory (on a shared
+# self-hosted pool a restored cache is extracted before any
+# validating run: script can screen it, and a saved cache
+# outlives the job), one input name over from that gate.
+# softprops/action-gh-release's `fail_on_unmatched_files:` is
+# the failure-behaviour twin of the already-gated
+# upload-artifact `if-no-files-found:` one action over (caller
+# selecting false reports a missing release asset as success).
+# actions/upload-artifact's `include-hidden-files:` widens the
+# already-gated `path:`/`pattern:` file selection to hidden
+# files, so a caller-selected true publishes credential material
+# an earlier step wrote into the workspace as a downloadable
+# artifact. google-github-actions/auth's
+# `create_credentials_file:`/`cleanup_credentials:` are the
+# credential-file lifecycle toggles of that action -- whether
+# the minted service-account credentials are written to a file
+# on the runner at all, and whether that file is removed
+# afterwards -- the exact analogue of the already-gated checkout
+# `persist-credentials:` boolean, one action over from the
+# already-gated `credentials:`/`credentials_json:` on the same
+# action. aws-actions/configure-aws-credentials'
+# `output-credentials:` decides whether the minted session
+# credentials are exported to the job environment the later
+# steps (and any re-published outputs) read, one input name over
+# from the already-gated `role-to-assume:` on the same action.
+# docker/build-push-action's `no-cache:` forces every build RUN
+# layer -- whose instructions the already-gated `dockerfile:`/
+# `file:` selected -- to re-execute instead of reusing the
+# cached layers, one input name over from the already-gated
+# `push:`/`load:`/`pull:` execution toggles on the same action.
+# All eight passed this audit with zero errors while the runner
+# installed dependencies, restored a cache, masked a missing
+# asset as success, published hidden files, wrote or left a
+# credentials file, exported or withheld minted credentials, or
+# rebuilt every layer unscreened on the shared self-hosted pool.
+# All eight now hold to the same sanctioned set (static
+# selections stay legitimate; a template author pinning
+# `run_install: false` or `fail_on_unmatched_files: true` is a
+# deliberate gate, while a caller expression choosing it is
+# unscreened execution / credential delivery); keys stay
+# matched case-insensitively, the hyphen/underscore twins
+# (run-install, enable_cache, fail-on-unmatched-files,
+# include_hidden_files, create-credentials-file,
+# cleanup-credentials, output_credentials, no_cache) derive
+# mechanically, and the shared function already covers job-
+# level reusable-call with: and composite steps.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -8281,6 +8339,79 @@ assert_true(
   ).empty?,
   "validator self-test static-codeql-analyze-output-dir-ok must pass audit_workflow_or_template_doc"
 )
+
+# Self-test the execution/credential-delivery toggle spellings: pnpm/
+# action-setup's `run_install:` runs `pnpm install` (executing the
+# workspace lifecycle scripts) when true, astral-sh/setup-uv's
+# `enable-cache:` turns on the actions/cache restore/save of the
+# gated `cache-local-path:` directory, softprops/action-gh-release's
+# `fail_on_unmatched_files:` is the failure-behaviour twin of the
+# already-gated upload-artifact `if-no-files-found:`,
+# actions/upload-artifact's `include-hidden-files:` widens the gated
+# `path:`/`pattern:` file selection to hidden files,
+# google-github-actions/auth's `create_credentials_file:`/
+# `cleanup_credentials:` are the credential-file lifecycle analogue
+# of the already-gated checkout `persist-credentials:`,
+# aws-actions/configure-aws-credentials' `output-credentials:`
+# decides whether the minted session credentials are exported to
+# the job environment, and docker/build-push-action's `no-cache:`
+# forces every build RUN layer to re-execute -- each one input
+# name over from an already-gated neighbour, so an interpolated
+# selection passed this audit with zero errors while the runner
+# installed dependencies, restored a cache, masked a missing
+# release asset as success, published hidden files, wrote (or
+# left) a credentials file, exported (or withheld) minted
+# credentials, or rebuilt unscreened. Prove each spelling is
+# flagged at step, job and composite level, in both separator
+# spellings, and that a static selection stays legitimate.
+TOGGLE_FIXTURES = [
+  ["pnpm-run-install", "pnpm/action-setup@0057852bfaa89a56745cba8c7296529d2fc39830", "run_install", "run-install", false],
+  ["setup-uv-enable-cache", "astral-sh/setup-uv@0057852bfaa89a56745cba8c7296529d2fc39830", "enable-cache", "enable_cache", false],
+  ["gh-release-fail-on-unmatched-files", "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", "fail_on_unmatched_files", "fail-on-unmatched-files", true],
+  ["upload-artifact-include-hidden-files", "actions/upload-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "include-hidden-files", "include_hidden_files", false],
+  ["google-auth-create-credentials-file", "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "create_credentials_file", "create-credentials-file", true],
+  ["google-auth-cleanup-credentials", "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "cleanup_credentials", "cleanup-credentials", true],
+  ["aws-output-credentials", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "output-credentials", "output_credentials", true],
+  ["build-push-no-cache", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "no-cache", "no_cache", false]
+].freeze
+TOGGLE_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  [
+    ["step-#{case_name}", { "name" => "Toggle", "uses" => uses, "with" => { key => "${{ inputs.toggle }}" } }, key],
+    ["step-twin-#{case_name}", { "name" => "Toggle", "uses" => uses, "with" => { twin => "${{ inputs.toggle }}" } }, twin]
+  ].each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("with: #{expected_key} must not interpolate unvalidated ${{ }} expressions") },
+      "validator self-test #{sub_name} must catch with: #{expected_key} interpolation, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.toggle }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test job-with-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Toggle", "uses" => uses, "with" => { key => "${{ inputs.toggle }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test composite-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  static_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+      "steps" => [{ "name" => "Toggle", "uses" => uses, "with" => { key => static_value } }]
+    ) }
+  )
+  assert_true(
+    audit_workflow_or_template_doc("static-#{case_name}-ok", static_doc, require_workflow_call: false).empty?,
+    "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
+  )
+end
 
 # Self-test the YAML 1.1 boolean-synonym raw scan: `persist-credentials: off`
 # (or `no`) is parsed as boolean false by this Ruby audit but handed to the
