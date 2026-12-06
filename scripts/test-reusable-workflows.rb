@@ -19,6 +19,11 @@ EXPECTED_REUSABLES = %w[
 DEFAULT_SELF_HOSTED_LABELS = %w[self-hosted macOS ARM64 light ci-pool].freeze
 HOSTED_RUNNER_RE = /\b(?:ubuntu|macos|windows)-(?:latest|[0-9]+(?:\.[0-9]+)?)\b/i
 PINNED_ACTION_RE = /\A[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}\z/
+# Job-level reusable-workflow calls use multi-segment paths
+# (owner/repo/.github/workflows/<file>@<sha>), so they need their own pin
+# pattern; local calls (./.github/workflows/...) carry no remote ref.
+PINNED_REUSABLE_RE = /\A[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+@[0-9a-f]{40}\z/
+LOCAL_USES_PREFIX = "./"
 MAIN_SHA_KEY_EXPR = "github.ref == 'refs/heads/main' && github.sha || github.ref"
 MAIN_CANCEL_EXPR = "${{ github.ref != 'refs/heads/main' }}"
 
@@ -94,6 +99,15 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       if job["permissions"] != { "contents" => "read" }
         errors << "#{label}: job #{job_id} must declare permissions {contents: read}"
       end
+      # Job-level reusable-workflow calls (job.uses) execute remote code with
+      # the caller's token, so they are held to the same 40-hex SHA pin as
+      # step-level actions; local ./ calls run in-repo code and need no ref.
+      if job.key?("uses")
+        job_uses = job["uses"].to_s
+        unless job_uses.start_with?(LOCAL_USES_PREFIX) || job_uses.match?(PINNED_REUSABLE_RE)
+          errors << "#{label}: job #{job_id} must pin uses to 40-hex SHA, got #{job_uses.inspect}"
+        end
+      end
       job_env = job["env"]
       if job_env.is_a?(Hash) && job_env.values.any? { |v| v.to_s.include?("${{") }
         errors << "#{label}: job #{job_id} env must not interpolate unvalidated ${{ }} expressions before checkout/setup steps"
@@ -103,7 +117,9 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
           errors << "#{label}: step #{step["name"].inspect} must pin uses to 40-hex SHA, got #{step["uses"].inspect}"
         end
-        if step["uses"].to_s.start_with?("actions/checkout@") && step.dig("with", "persist-credentials") != false
+        # GitHub resolves owner/repo case-insensitively, so detect checkout
+        # case-insensitively or Actions/Checkout@<sha> bypasses this gate.
+        if step["uses"].to_s.downcase.start_with?("actions/checkout@") && step.dig("with", "persist-credentials") != false
           errors << "#{label}: step #{step["name"].inspect} actions/checkout must set persist-credentials: false"
         end
         if step.key?("run") && step["run"].to_s.include?("${{")
@@ -135,7 +151,7 @@ def audit_composite_action_doc(label, data)
     if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
       errors << "#{label}: step #{step["name"].inspect} must pin action to 40-hex SHA, got #{step["uses"].inspect}"
     end
-    if step["uses"].to_s.start_with?("actions/checkout@") && step.dig("with", "persist-credentials") != false
+    if step["uses"].to_s.downcase.start_with?("actions/checkout@") && step.dig("with", "persist-credentials") != false
       errors << "#{label}: step #{step["name"].inspect} actions/checkout must set persist-credentials: false"
     end
     if step.key?("run") && step["run"].to_s.include?("${{")
@@ -176,6 +192,35 @@ YAML
 assert_true(
   audit_workflow_or_template_doc("valid-template.yml", valid_template_fixture, require_workflow_call: false).empty?,
   "valid template fixture must pass audit_workflow_or_template_doc"
+)
+
+# Pinned remote and local job-level reusable calls are legitimate and must pass.
+[
+  ["pinned-job-uses", "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262"],
+  ["local-job-uses", "./.github/workflows/reusable-python-ci.yml"]
+].each do |case_name, job_uses|
+  doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => job_uses } }
+  )
+  assert_true(
+    audit_workflow_or_template_doc(case_name, doc, require_workflow_call: false).empty?,
+    "valid #{case_name} must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Uppercase checkout spelling with persist-credentials: false is compliant.
+uppercase_ok = valid_template_fixture.merge(
+  "jobs" => {
+    "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+      "steps" => [
+        { "name" => "Checkout", "uses" => "Actions/Checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false } }
+      ]
+    )
+  }
+)
+assert_true(
+  audit_workflow_or_template_doc("uppercase-checkout-ok", uppercase_ok, require_workflow_call: false).empty?,
+  "uppercase Actions/Checkout with persist-credentials: false must pass audit_workflow_or_template_doc"
 )
 
 [
@@ -233,6 +278,37 @@ assert_true(
       }
     ),
     "must not reference GitHub-hosted runner labels"
+  ],
+  [
+    "unpinned-job-uses-main",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@main" }
+      }
+    ),
+    "must pin uses to 40-hex SHA"
+  ],
+  [
+    "unpinned-job-uses-tag",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@v1" }
+      }
+    ),
+    "must pin uses to 40-hex SHA"
+  ],
+  [
+    "uppercase-checkout-no-persist",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "Actions/Checkout@11d5960a326750d5838078e36cf38b85af677262" }
+          ]
+        )
+      }
+    ),
+    "actions/checkout must set persist-credentials: false"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -292,6 +368,15 @@ assert_true(
       )
     ),
     "must pin action to 40-hex SHA"
+  ],
+  [
+    "composite-uppercase-checkout-no-persist",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Checkout", "uses" => "Actions/Checkout@11d5960a326750d5838078e36cf38b85af677262" }]
+      )
+    ),
+    "persist-credentials: false"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
