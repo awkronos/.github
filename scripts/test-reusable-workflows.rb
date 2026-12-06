@@ -529,6 +529,25 @@ end
 # themselves are user keys and keep their casing, like env var names.
 STRATEGY_STRUCTURAL_KEYS = %w[matrix include exclude fail-fast max-parallel].freeze
 
+# `concurrency:` subkeys (`group:`/`cancel-in-progress:`) are structural
+# too, but were outside the case-variant check above -- exactly the gap
+# the strategy subkey check closes one field over. The SHA-keyed main
+# gate below reads them case-sensitively (`conc["group"]`,
+# `conc["cancel-in-progress"]`), so a template spelling
+# `concurrency: {group: <SHA-keyed>, cancel-in-progress: <main-safe>,
+# Group: ci-${{ github.ref }}, Cancel-In-Progress: true}` passed with
+# zero errors while the platform, which resolves structural keys
+# case-insensitively, could honor the case-variant duplicate: a ref-keyed
+# group with main-cancelling true -- the exact main-run eviction the
+# SHA-keyed gate exists to close, through a case-variant duplicate the
+# case-sensitive duplicate-key scan cannot see either (`group`/`Group`
+# are distinct scalar keys). Case-variant subkeys are therefore rejected
+# outright at both workflow and job level, mirroring strategy:. A
+# case-variant-only spelling already failed closed (the canonical
+# lookups read nil and the SHA-keyed check fired); only the duplicate
+# shape was green.
+CONCURRENCY_STRUCTURAL_KEYS = %w[group cancel-in-progress].freeze
+
 def strategy_errors(label, job, context)
   return [] unless job.is_a?(Hash) && job.key?("strategy")
 
@@ -802,6 +821,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
   if !conc.is_a?(Hash)
     errors << "#{label}: missing top-level concurrency mapping"
   else
+    errors.concat(case_variant_errors(label, conc, CONCURRENCY_STRUCTURAL_KEYS, "concurrency"))
     group = conc["group"].to_s
     cancel = conc["cancel-in-progress"]
     unless concurrency_group_sha_keyed?(group)
@@ -855,6 +875,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         unless job_conc.is_a?(Hash)
           errors << "#{label}: job #{job_id} concurrency must be a mapping with SHA-keyed main group, got #{job_conc.inspect}"
         else
+          errors.concat(case_variant_errors(label, job_conc, CONCURRENCY_STRUCTURAL_KEYS, "job #{job_id} concurrency"))
           job_group = job_conc["group"].to_s
           job_cancel = job_conc["cancel-in-progress"]
           unless concurrency_group_sha_keyed?(job_group)
@@ -2204,6 +2225,34 @@ assert_true(
       "jobs" => {
         "verify" => valid_template_fixture.dig("jobs", "verify").merge(
           "Concurrency" => { "group" => "ci-${{ github.ref }}", "cancel-in-progress" => true }
+        )
+      }
+    ),
+    "must use canonical lowercase"
+  ],
+  [
+    "concurrency-subkey-case-variant",
+    valid_template_fixture.merge(
+      "concurrency" => {
+        "group" => "ci-${{ github.repository }}-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}",
+        "cancel-in-progress" => "${{ github.ref != 'refs/heads/main' }}",
+        "Group" => "ci-${{ github.ref }}",
+        "Cancel-In-Progress" => true
+      }
+    ),
+    "must use canonical lowercase"
+  ],
+  [
+    "job-concurrency-subkey-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "concurrency" => {
+            "group" => "ci-${{ github.repository }}-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}",
+            "cancel-in-progress" => "${{ github.ref != 'refs/heads/main' }}",
+            "GROUP" => "ci-${{ github.ref }}",
+            "CANCEL-IN-PROGRESS" => true
+          }
         )
       }
     ),
