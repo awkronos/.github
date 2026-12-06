@@ -210,6 +210,50 @@ def timeout_minutes_errors(label, node, context)
   ["#{label}: #{context} timeout-minutes must be an integer in 1..60 or the sanctioned ${{ inputs.timeout-minutes }} expression, got #{value.inspect} (unbounded or expression-selected timeouts occupy a shared self-hosted runner indefinitely, before any validating run script can screen it)"]
 end
 
+# `strategy:` (and its `matrix:`) is evaluated by the runner before any
+# job starts: it decides how many jobs fan out and with what `matrix.*`
+# context every later expression in the job evaluates. A
+# caller/matrix-selected matrix (`matrix: ${{ fromJSON(inputs.matrix) }}`,
+# `matrix: ${{ inputs.matrix }}`, a dimension value such as
+# `os: ["${{ inputs.os }}"]`, an include entry interpolating an
+# expression, or expression-selected fail-fast/max-parallel) therefore
+# chooses the job fan-out and every matrix-fed value unscreened -- the
+# same pre-execution selection hole already banned for
+# shell:/working-directory:/environment:, one field over. It is the
+# matrix-expression-indirection hole: this audit previously never
+# inspected job["strategy"] at all (the key appeared only in the
+# case-variant list), so every one of those shapes passed with zero
+# errors while the runner expanded caller-supplied JSON into up to 256
+# unscreened job legs on the shared self-hosted pool. Static matrices
+# stay legitimate (literal dimension lists; literal hosted-runner
+# strings inside them are still caught by the hosted-runner scan
+# above). Only ${{ }} interpolation anywhere under strategy: is banned,
+# and strategy:/strategy.matrix must be mappings (matching the
+# job-concurrency string-form ban): a string strategy/matrix is exactly
+# the whole-matrix expression shape, and a non-expression string matrix
+# is malformed GitHub Actions that fails closed here. Subkeys are
+# case-checked so `Matrix:`/`Fail-Fast:` cannot evade the scan while
+# GitHub honors them case-insensitively; matrix dimension names
+# themselves are user keys and keep their casing, like env var names.
+STRATEGY_STRUCTURAL_KEYS = %w[matrix include exclude fail-fast max-parallel].freeze
+
+def strategy_errors(label, job, context)
+  return [] unless job.is_a?(Hash) && job.key?("strategy")
+
+  strategy = job["strategy"]
+  errors = case_variant_errors(label, strategy, STRATEGY_STRUCTURAL_KEYS, "#{context} strategy")
+  unless strategy.is_a?(Hash)
+    return errors + ["#{label}: #{context} strategy must be a mapping (expression-selected matrix fans out unscreened jobs before any validating run script can screen it)"]
+  end
+  if strategy.key?("matrix") && !strategy["matrix"].is_a?(Hash)
+    errors << "#{label}: #{context} strategy.matrix must be a mapping (expression-selected matrix fans out unscreened jobs before any validating run script can screen it)"
+  end
+  if collect_strings(strategy).any? { |s| s.include?("${{") }
+    errors << "#{label}: #{context} strategy must not interpolate unvalidated ${{ }} expressions (expression-selected matrix fans out unscreened jobs and feeds every matrix.* context)"
+  end
+  errors
+end
+
 def collect_strings(node, out = [])
   case node
   when String
@@ -562,6 +606,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         errors << "#{label}: job #{job_id} continue-on-error must be false (failure masking reports green on red)"
       end
       errors.concat(timeout_minutes_errors(label, job, "job #{job_id}"))
+      errors.concat(strategy_errors(label, job, "job #{job_id}"))
       # Job-level `environment:` selects the environment whose secrets the
       # job receives and whose protection rules gate it. An
       # expression-selected environment (`environment: ${{ inputs.environment }}`,
@@ -849,6 +894,30 @@ assert_true(
     require_workflow_call: false
   ).empty?,
   "sanctioned ${{ inputs.timeout-minutes }} timeout must pass audit_workflow_or_template_doc"
+)
+
+# A static strategy.matrix (literal dimension lists plus static
+# fail-fast/max-parallel) is legitimate and must pass; only
+# expression-selected matrix fan-out is banned, because the matrix is
+# evaluated before any validating run script can screen it and feeds
+# every matrix.* context in the job.
+assert_true(
+  audit_workflow_or_template_doc(
+    "static-matrix-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "strategy" => {
+            "matrix" => { "python" => ["3.11", "3.12"] },
+            "fail-fast" => false,
+            "max-parallel" => 2
+          }
+        )
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "static strategy.matrix must pass audit_workflow_or_template_doc"
 )
 
 # Step-level if: gating optional cache/lint steps on inputs is legitimate
@@ -1850,6 +1919,105 @@ assert_true(
       }
     ),
     "timeout-minutes must be an integer in 1..60 or the sanctioned ${{ inputs.timeout-minutes }} expression"
+  ],
+  [
+    "strategy-matrix-fromjson-inputs",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "strategy" => { "matrix" => "${{ fromJSON(inputs.matrix) }}" }
+        )
+      }
+    ),
+    "strategy must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "strategy-matrix-inputs-bare",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "strategy" => { "matrix" => "${{ inputs.matrix }}" }
+        )
+      }
+    ),
+    "strategy must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "strategy-matrix-dimension-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "strategy" => { "matrix" => { "os" => ["${{ inputs.os }}"] } }
+        )
+      }
+    ),
+    "strategy must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "strategy-matrix-include-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "strategy" => { "matrix" => { "include" => [{ "python" => "${{ inputs.python }}" }] } }
+        )
+      }
+    ),
+    "strategy must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "strategy-fail-fast-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "strategy" => { "matrix" => { "python" => ["3.11"] }, "fail-fast" => "${{ inputs.fail-fast }}" }
+        )
+      }
+    ),
+    "strategy must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "strategy-max-parallel-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "strategy" => { "matrix" => { "python" => ["3.11"] }, "max-parallel" => "${{ inputs.max-parallel }}" }
+        )
+      }
+    ),
+    "strategy must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "strategy-as-string-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "strategy" => "${{ inputs.strategy }}"
+        )
+      }
+    ),
+    "strategy must be a mapping"
+  ],
+  [
+    "strategy-matrix-as-string-literal",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "strategy" => { "matrix" => "python-3.11" }
+        )
+      }
+    ),
+    "strategy.matrix must be a mapping"
+  ],
+  [
+    "strategy-subkey-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "strategy" => { "Matrix" => { "python" => ["3.11"] } }
+        )
+      }
+    ),
+    "must use canonical lowercase"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
