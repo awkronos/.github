@@ -196,7 +196,7 @@ end
 # `vex:`, `config:`, `output:`, `template:`, `trivy-config:`,
 # `input:`, `tf-vars:`, `trivyignores:`, `ignore-policy:`,
 # `skip-dirs:`, `skip-files:`, `artifact-name:`, `sarif_file:`,
-# `sarif-file:`) or a
+# `sarif-file:`, `upload:`, `category:`, `checkout_path:`) or a
 # network destination (`registry-url:`, `registry:`, `endpoint:`,
 # `source-url:`, `github-api-url:`) are evaluated by
 # the runner before
@@ -639,7 +639,37 @@ end
 # package_json_file/package-json-file twins -- is held too; the
 # shared function already covers job-level reusable-call with: and
 # composite steps.
-ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file].freeze
+# The CodeQL result-delivery spellings are the same false-green
+# hole one action over from the already-gated init check
+# selection, on the two codeql-action steps the init step feeds:
+# `github/codeql-action/analyze`'s `upload:` (documented
+# always/failure-only/never -- the runner uploads the SARIF to
+# Code Scanning only for the first two, so
+# `upload: ${{ inputs.upload }}` with a caller `never` runs the
+# analysis and never publishes a single finding, green), its
+# `category:` (the automationDetails id Code Scanning files the
+# analysis under, so a caller-selected category files every
+# result where no dashboard watches), and
+# `github/codeql-action/upload-sarif`'s own `category:` (the same
+# filing selector on the standalone uploader) plus its
+# `checkout_path:` (the directory the action reads the SARIF file
+# from, defaulting to github.workspace -- a filesystem destination
+# one input name over from the already-gated sarif_file:, so
+# `checkout_path: ${{ inputs.path }}` with a static sarif_file
+# reads a caller-selected runner file and publishes it to GHAS).
+# All three passed this audit with zero errors while the runner
+# suppressed or misfiled the CodeQL findings unscreened -- the
+# exact false-green loss already banned for init check selection,
+# scanner thresholds and lean-action verification selection, one
+# action over -- because the destination list held what-is-read
+# inputs, never whether-and-where results are delivered. All
+# three now hold to the same sanctioned set (static selections
+# stay legitimate; a template author choosing `upload: always`
+# is a deliberate gate, while a caller expression choosing it
+# is unscreened loosening); keys stay matched case-insensitively
+# and the shared function already covers job-level reusable-call
+# with: and composite steps.
+ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path].freeze
 
 def action_with_destination_errors(label, with_node, context)
   return [] unless with_node.is_a?(Hash)
@@ -2521,7 +2551,9 @@ assert_true(
   ["static-codeql-check-selection", "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "tools" => "linked", "languages" => "javascript-typescript", "queries" => "security-extended", "quality-queries" => "quality", "packs" => "codeql/javascript-queries", "registries" => "ghcr.io", "build-mode" => "autobuild", "analysis-kinds" => "code-scanning", "source-root" => "." }],
   ["static-lean-action-check-selection", "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", { "auto-config" => "true", "build" => "true", "test" => "true", "lint" => "true", "mk_all-check" => "true", "leanchecker" => "true", "nanoda" => "true", "axiom-audit" => "true", "build-args" => "MyProject", "test-args" => "--root MyProject", "lint-args" => "--quiet", "leanchecker-args" => "--verbose", "mk_all-args" => "--check", "nanoda-allow-sorry" => "false", "axiom-audit-allow" => "sorryAx", "axiom-audit-root" => "MyProject", "lake-package-directory" => "." }],
   ["static-sarif-file", "github/upload-sarif@0057852bfaa89a56745cba8c7296529d2fc39830", { "sarif_file" => "results.sarif", "category" => "security" }],
-  ["runner-temp-sarif-file", "github/upload-sarif@0057852bfaa89a56745cba8c7296529d2fc39830", { "sarif_file" => "${{ runner.temp }}/results.sarif" }]
+  ["runner-temp-sarif-file", "github/upload-sarif@0057852bfaa89a56745cba8c7296529d2fc39830", { "sarif_file" => "${{ runner.temp }}/results.sarif" }],
+  ["static-codeql-analyze-selection", "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "category" => "code-scanning", "upload" => "always" }],
+  ["static-upload-sarif-checkout-path", "github/upload-sarif@0057852bfaa89a56745cba8c7296529d2fc39830", { "checkout_path" => "${{ github.workspace }}" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -4384,6 +4416,59 @@ assert_true(
       }
     ),
     "with: sarif_file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-analyze-upload-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Analyze", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "upload" => "${{ inputs.upload }}" } }]
+        )
+      }
+    ),
+    "with: upload must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-analyze-category-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Analyze", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "category" => "${{ matrix.category }}" } }]
+        )
+      }
+    ),
+    "with: category must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-analyze-category-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Analyze", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "CATEGORY" => "${{ inputs.category }}" } }]
+        )
+      }
+    ),
+    "with: category must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "upload-sarif-checkout-path-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Upload SARIF", "uses" => "github/upload-sarif@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "checkout_path" => "${{ inputs.checkout-path }}" } }]
+        )
+      }
+    ),
+    "with: checkout_path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-codeql-category-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "category" => "${{ inputs.category }}" } }
+      }
+    ),
+    "with: category must not interpolate unvalidated ${{ }} expressions"
   ],
   [
     "upload-release-asset-path-inputs-interpolation",
@@ -7608,6 +7693,24 @@ assert_true(
       )
     ),
     "with: sarif_file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-codeql-analyze-upload-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Analyze", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "upload" => "${{ inputs.upload }}" } }]
+      )
+    ),
+    "with: upload must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-upload-sarif-checkout-path-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Upload SARIF", "uses" => "github/upload-sarif@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "checkout_path" => "${{ inputs.checkout-path }}" } }]
+      )
+    ),
+    "with: checkout_path must not interpolate unvalidated ${{ }} expressions"
   ],
   [
     "composite-checkout-ssh-known-hosts-literal",
