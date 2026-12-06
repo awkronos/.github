@@ -189,7 +189,9 @@ end
 # `go-version-file:`, `jdkfile:`, `global-json-file:`, `images:`,
 # `bake-file:`, `package-json-file:`, `cache_local_path:`,
 # `version-file:`, `settings-path:`, `cache-directory:`, `files:`,
-# `asset_path:`, `name:`, `pattern:`, `repository:`, `run-id:`) or a
+# `asset_path:`, `name:`, `pattern:`, `repository:`, `run-id:`,
+# `body_path:`, `body-path:`, `tag_name:`, `target_commitish:`,
+# `issue-number:`, `upload_url:`, `builder:`, `platforms:`) or a
 # network destination (`registry-url:`, `registry:`, `endpoint:`,
 # `source-url:`, `github-api-url:`) are evaluated by
 # the runner before
@@ -324,11 +326,43 @@ end
 # shared self-hosted pool. All thirteen now hold to the same
 # sanctioned set; keys stay matched case-insensitively and the shared
 # function already covers job-level reusable-call with: and composite
-# steps. Non-destination with: wiring stays legitimate: cache
+# steps. The release/comment spellings are the same resource-selection
+# and file-read holes one action over: softprops/action-gh-release's
+# `body_path:` names the file whose contents become the release notes
+# (the exact analogue of the already-gated version-file family, one
+# input name over), peter-evans/create-or-update-comment's
+# `body-path:` is its separator twin (hyphen where gh-release spells
+# `body_path:` with underscores, the same twin class as package-json-
+# file/package_json_file above), and `body_path: ${{ inputs.notes }}`
+# reads a caller-selected runner file and publishes its contents as
+# the release body on the shared self-hosted pool; gh-release's
+# `tag_name:` selects the release the asset upload targets (the
+# exact analogue of download-artifact's already-gated `name:`/
+# `pattern:`) and its `target_commitish:` selects the target commit
+# (the exact analogue of checkout's already-banned `ref:` revision
+# selection), while create-or-update-comment's `issue-number:` selects
+# the issue/PR the comment lands on (the exact analogue of
+# download-artifact's already-gated `run-id:`); actions/upload-release-
+# asset's `upload_url:` names the release-asset upload URL the asset
+# is POSTed to (a network destination one input name over from
+# github-api-url:/source-url:), and docker/build-push-action's
+# `builder:` names the BuildKit builder the build runs on (the exact
+# analogue of setup-buildx's already-gated `endpoint:`) and its
+# `platforms:` names the target platforms the builder builds for
+# (the analogue of tags:/images: image-reference selection). All eight
+# passed this audit with zero errors while the runner read
+# caller-selected files and published them as release notes, targeted
+# caller-chosen releases/commits/issues, redirected the asset upload
+# to a caller URL, and built on a caller-chosen builder for
+# caller-chosen platforms. All eight now hold to the same sanctioned
+# set; keys stay matched case-insensitively and the shared function
+# already covers job-level reusable-call with: and composite steps.
+# Non-destination release wiring stays legitimate: gh-release `body:`/
+# `draft:`/`prerelease:` and cache
 # `key:`/`restore-keys:` and `cache-dependency-path:` are not
 # destinations (the latter is not an exact destination key) and keep
 # their existing sanctioned interpolations.
-ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id].freeze
+ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms].freeze
 
 def action_with_destination_errors(label, with_node, context)
   return [] unless with_node.is_a?(Hash)
@@ -1745,7 +1779,12 @@ assert_true(
   ["static-github-api-url", "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", { "github-api-url" => "https://api.github.com" }],
   ["static-release-files", "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", { "files" => "dist/*.tar.gz" }],
   ["static-asset-path", "actions/upload-release-asset@0057852bfaa89a56745cba8c7296529d2fc39830", { "asset_path" => "./dist/app.tar.gz" }],
-  ["static-artifact-name-pattern", "actions/download-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", { "name" => "build-output", "pattern" => "build-*", "repository" => "awkronos/example", "run-id" => "1234567890" }]
+  ["static-artifact-name-pattern", "actions/download-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", { "name" => "build-output", "pattern" => "build-*", "repository" => "awkronos/example", "run-id" => "1234567890" }],
+  ["static-release-body-path-tag-commitish", "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", { "body_path" => "./notes.md", "tag_name" => "v1.2.3", "target_commitish" => "main" }],
+  ["runner-temp-body-path", "peter-evans/create-or-update-comment@0057852bfaa89a56745cba8c7296529d2fc39830", { "body-path" => "${{ runner.temp }}/notes.md", "issue-number" => 42 }],
+  ["static-build-push-builder-platforms", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "builder" => "default", "platforms" => "linux/amd64" }],
+  ["static-upload-url", "actions/upload-release-asset@0057852bfaa89a56745cba8c7296529d2fc39830", { "upload_url" => "https://api.github.com/repos/awkronos/example/releases/1/assets" }],
+  ["nondestination-release-body-draft", "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", { "body" => "${{ inputs.release-notes }}", "draft" => "${{ inputs.draft }}" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -4041,6 +4080,134 @@ assert_true(
       }
     ),
     "must pin uses to 40-hex SHA"
+  ],
+  [
+    "gh-release-body-path-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Release", "uses" => "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "body_path" => "${{ inputs.notes-file }}" } }]
+        )
+      }
+    ),
+    "with: body_path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "create-comment-body-path-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Comment", "uses" => "peter-evans/create-or-update-comment@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "body-path" => "${{ inputs.notes-file }}" } }]
+        )
+      }
+    ),
+    "with: body-path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "gh-release-tag-name-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Release", "uses" => "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "tag_name" => "${{ matrix.release-tag }}" } }]
+        )
+      }
+    ),
+    "with: tag_name must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "gh-release-target-commitish-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Release", "uses" => "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "target_commitish" => "${{ inputs.target }}" } }]
+        )
+      }
+    ),
+    "with: target_commitish must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "create-comment-issue-number-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Comment", "uses" => "peter-evans/create-or-update-comment@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "issue-number" => "${{ inputs.issue }}" } }]
+        )
+      }
+    ),
+    "with: issue-number must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "upload-release-asset-upload-url-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Upload", "uses" => "actions/upload-release-asset@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "upload_url" => "${{ inputs.upload-url }}" } }]
+        )
+      }
+    ),
+    "with: upload_url must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-builder-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "builder" => "${{ inputs.builder }}" } }]
+        )
+      }
+    ),
+    "with: builder must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-platforms-format-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "platforms" => "${{ format('{0},linux/amd64', inputs.platform) }}" } }]
+        )
+      }
+    ),
+    "with: platforms must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "action-with-body-path-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Release", "uses" => "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "Body_Path" => "${{ inputs.notes-file }}" } }]
+        )
+      }
+    ),
+    "with: body_path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "action-with-tag-name-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Release", "uses" => "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "TAG_NAME" => "${{ inputs.release-tag }}" } }]
+        )
+      }
+    ),
+    "with: tag_name must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-body-path-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "body_path" => "${{ inputs.notes-file }}" } }
+      }
+    ),
+    "with: body_path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-upload-url-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "upload_url" => "${{ inputs.upload-url }}" } }
+      }
+    ),
+    "with: upload_url must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -5129,6 +5296,24 @@ assert_true(
       )
     ),
     "must use canonical lowercase"
+  ],
+  [
+    "composite-gh-release-body-path-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Release", "uses" => "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "body_path" => "${{ inputs.notes-file }}" } }]
+      )
+    ),
+    "with: body_path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-build-push-builder-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "builder" => "${{ inputs.builder }}" } }]
+      )
+    ),
+    "with: builder must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
