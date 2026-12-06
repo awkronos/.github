@@ -517,7 +517,8 @@ end
 # `credentials:`, `access-token:`, `api-key:`, `client-secret:`,
 # `aws-access-key-id:`/`aws-secret-access-key:`/`aws-session-token:`,
 # `ssh-private-key:`/`private-key:`, `secrets:`/`secret-envs:`/`ssh:`,
-# `github-pat:`/`token-setup-trivy:`/`registry-password:`/`app-private-key:`)
+# `github-pat:`/`token-setup-trivy:`/`registry-password:`/`app-private-key:`,
+# `github_token:` (underscore twin)/`branch-token:`)
 # are the same pre-action hole one
 # field over from the destination gate above: the action writes the
 # material to the runner (setup-node writes its token into .npmrc for
@@ -685,8 +686,23 @@ end
 # every other action above handles. It now holds to the same
 # presence ban; keys stay matched case-insensitively and the shared
 # function already covers job-level reusable-call with: and
-# composite steps. Static non-credential with: wiring stays
-# legitimate -- a bare `username:` or `server-username:` (no secret
+# composite steps. The underscore twin and the branch-push token are
+# the same hole one input name over again: actions/upload-release-
+# asset spells its GitHub API token `github_token:` (underscores --
+# the exact input name its action.yml documents, one separator away
+# from the already-gated `github-token:` on every other action), so
+# `github_token: ${{ inputs.github-token }}` passed this audit with
+# zero errors while the runner received the release-upload token
+# unscreened; and peter-evans/create-pull-request's `branch-token:`
+# is the token the action pushes the pull-request branch with
+# (defaulting to its own already-gated `token:` input), so
+# `branch-token: ${{ inputs.branch-token }}` received the same
+# caller-supplied credential material one action over. Both now
+# hold to the same presence ban; keys stay matched
+# case-insensitively and the shared function already covers
+# job-level reusable-call with: and composite steps. Static
+# non-credential with: wiring stays legitimate -- a bare `username:`
+# or `server-username:` (no secret
 # beside it), setup-java's `gpg-private-key-name:` (the keyring entry
 # name, not material), configure-aws-credentials' `aws-region:` (a
 # residency label, not a principal), its `role-duration-seconds:`/
@@ -718,7 +734,7 @@ CREDENTIAL_MATERIAL_WITH_KEYS = %w[
   access_token_subject id_token_audience auth-type
   repositories enterprise registry-auth scope
   github-pat token-setup-trivy registry-password
-  app-private-key
+  app-private-key github_token branch-token
 ].freeze
 
 # create-github-app-token's `permission-*` input family (see above):
@@ -1236,7 +1252,8 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         # access_token_scopes:/access_token_subject:/id_token_audience:/
         # auth-type:/repositories:/enterprise:/registry-auth:/scope:/
         # github-pat:/token-setup-trivy:/registry-password:/
-        # app-private-key:/permission-* family)
+        # app-private-key:/github_token:/branch-token:/permission-*
+        # family)
         # input forwards caller-supplied credential material to the callee
         # (which declares it as an input and may write it to the runner --
         # .npmrc, git config, docker client config -- before any validating
@@ -5368,6 +5385,90 @@ assert_true(
       }
     ),
     "must not specify credential-material with: app-private-key:"
+  ],
+  [
+    "release-asset-github-token-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Upload asset", "uses" => "actions/upload-release-asset@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "github_token" => "${{ inputs.github-token }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: github_token:"
+  ],
+  [
+    "release-asset-github-token-static",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Upload asset", "uses" => "actions/upload-release-asset@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "github_token" => "ghp_hardcoded" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: github_token:"
+  ],
+  [
+    "release-asset-github-token-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Upload asset", "uses" => "actions/upload-release-asset@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "GITHUB_TOKEN" => "${{ inputs.github-token }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: github_token:"
+  ],
+  [
+    "job-with-github-token-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "github_token" => "${{ inputs.github-token }}" } }
+      }
+    ),
+    "must not specify credential-material with: github_token:"
+  ],
+  [
+    "pr-branch-token-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Create PR", "uses" => "peter-evans/create-pull-request@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "branch-token" => "${{ inputs.branch-token }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: branch-token:"
+  ],
+  [
+    "pr-branch-token-static",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Create PR", "uses" => "peter-evans/create-pull-request@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "branch-token" => "ghp_hardcoded" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: branch-token:"
+  ],
+  [
+    "pr-branch-token-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Create PR", "uses" => "peter-evans/create-pull-request@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "BRANCH-TOKEN" => "${{ inputs.branch-token }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: branch-token:"
+  ],
+  [
+    "job-with-branch-token-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "branch-token" => "${{ inputs.branch-token }}" } }
+      }
+    ),
+    "must not specify credential-material with: branch-token:"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -6645,6 +6746,24 @@ assert_true(
       )
     ),
     "must not specify credential-material with: app-private-key:"
+  ],
+  [
+    "composite-release-asset-github-token-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Upload asset", "uses" => "actions/upload-release-asset@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "github_token" => "${{ inputs.github-token }}" } }]
+      )
+    ),
+    "must not specify credential-material with: github_token:"
+  ],
+  [
+    "composite-pr-branch-token-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Create PR", "uses" => "peter-evans/create-pull-request@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "branch-token" => "${{ inputs.branch-token }}" } }]
+      )
+    ),
+    "must not specify credential-material with: branch-token:"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
