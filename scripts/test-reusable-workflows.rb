@@ -570,7 +570,56 @@ end
 # from a validating run-step's outputs, setup-node's cache
 # mode), the same collision class already exempted for cache
 # key/restore-keys/cache-dependency-path above.
-ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root].freeze
+# The Lean verification spellings are the same which-checks-run
+# hole one action over again, on the only proof-checking action
+# the estate pins: leanprover/lean-action's `build:`/`test:`/
+# `lint:`/`mk_all-check:` booleans decide whether `lake build`,
+# `lake test`, `lake lint` and `lake exe mk_all --check` run at
+# all, its `leanchecker:`/`nanoda:` booleans decide whether the
+# environment checkers that re-check the elaborated terms run at
+# all, its `axiom-audit:` boolean decides whether the axiom audit
+# runs at all, and its `auto-config:` is the master switch that
+# configures the action from the Lake workspace in the first
+# place -- so `build: ${{ inputs.build }}` with a caller false
+# reports a passing verification job that never built, never
+# tested, never linted, never ran a single checker or axiom
+# audit: the exact false-green loss already banned for scanner
+# check selection, fail-fast interpolation, job-level if: and
+# continue-on-error, one action over. Its `nanoda-allow-sorry:`
+# goes one step further and permits the sorryAx axiom outright
+# (proofs admitted unsound while the audit stays green), its
+# `axiom-audit-allow:` names the allowlisted axioms the audit
+# accepts and its `axiom-audit-root:` names the root namespace
+# audited (caller selecting either decides which unsoundness
+# the audit forgives and which tree it stops at), and its
+# `lake-package-directory:` names the directory the action
+# reads as the Lake package (a filesystem destination one input
+# name over from the already-gated path:/context:). Its
+# `mk_all-args:`/`test-args:`/`lint-args:`/`leanchecker-args:`
+# are command-line fragments the action splices into the
+# `lake exe mk_all --check`, `lake test`, `lake lint` and
+# `lake env leanchecker` invocations -- the code-bearing *-args
+# twins of the already-gated docker build-push `build-args:`,
+# which already holds this same spelling on this action. All
+# sixteen passed this audit with zero errors while a caller
+# expression muted whole Lean verification families, permitted
+# sorry, allowlisted axioms, narrowed the audit root, spliced
+# unchecked arguments into checker invocations and pointed the
+# action at a caller-selected package directory on the shared
+# self-hosted pool. All sixteen now hold to the same sanctioned
+# set (static selections stay legitimate; a template author
+# choosing `build: "false"` is a deliberate gate, while a caller
+# expression choosing it is unscreened loosening); keys stay
+# matched case-insensitively and the shared function already
+# covers job-level reusable-call with: and composite steps. The
+# remaining lean-action spellings stay out on purpose:
+# `use-github-cache:`/`use-mathlib-cache:` only enable caching
+# (they cannot mute a check), `check-reservoir-eligibility:` and
+# `reinstall-transient-toolchain:` are eligibility/bookkeeping
+# shape, `lean4checker:` is the deprecated alias of the gated
+# `leanchecker:`, and the bare `version:`/`cache:` spellings stay
+# out for the collision reason already documented above.
+ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory].freeze
 
 def action_with_destination_errors(label, with_node, context)
   return [] unless with_node.is_a?(Hash)
@@ -2222,7 +2271,8 @@ assert_true(
   ["static-trivy-severity-exit-code", "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "severity" => "CRITICAL,HIGH", "exit-code" => "1" }],
   ["static-anchore-severity-cutoff-fail-build", "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "severity-cutoff" => "HIGH", "fail-build" => "true" }],
   ["static-trivy-check-selection", "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "scan-type" => "image", "scanners" => "vuln,secret", "vuln-type" => "os,library", "ignore-unfixed" => "false", "format" => "sarif", "limit-severities-for-sarif" => "HIGH,CRITICAL", "skip-setup-trivy" => "false" }],
-  ["static-codeql-check-selection", "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "tools" => "linked", "languages" => "javascript-typescript", "queries" => "security-extended", "quality-queries" => "quality", "packs" => "codeql/javascript-queries", "registries" => "ghcr.io", "build-mode" => "autobuild", "analysis-kinds" => "code-scanning", "source-root" => "." }]
+  ["static-codeql-check-selection", "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "tools" => "linked", "languages" => "javascript-typescript", "queries" => "security-extended", "quality-queries" => "quality", "packs" => "codeql/javascript-queries", "registries" => "ghcr.io", "build-mode" => "autobuild", "analysis-kinds" => "code-scanning", "source-root" => "." }],
+  ["static-lean-action-check-selection", "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", { "auto-config" => "true", "build" => "true", "test" => "true", "lint" => "true", "mk_all-check" => "true", "leanchecker" => "true", "nanoda" => "true", "axiom-audit" => "true", "build-args" => "MyProject", "test-args" => "--root MyProject", "lint-args" => "--quiet", "leanchecker-args" => "--verbose", "mk_all-args" => "--check", "nanoda-allow-sorry" => "false", "axiom-audit-allow" => "sorryAx", "axiom-audit-root" => "MyProject", "lake-package-directory" => "." }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -5683,6 +5733,202 @@ assert_true(
     "with: languages must not interpolate unvalidated ${{ }} expressions"
   ],
   [
+    "lean-action-auto-config-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "auto-config" => "${{ inputs.auto-config }}" } }]
+        )
+      }
+    ),
+    "with: auto-config must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-build-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "build" => "${{ inputs.build }}" } }]
+        )
+      }
+    ),
+    "with: build must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-test-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "test" => "${{ matrix.run-tests }}" } }]
+        )
+      }
+    ),
+    "with: test must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-lint-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "lint" => "${{ inputs.lint }}" } }]
+        )
+      }
+    ),
+    "with: lint must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-mk-all-check-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "mk_all-check" => "${{ inputs.mk_all-check }}" } }]
+        )
+      }
+    ),
+    "with: mk_all-check must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-leanchecker-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "leanchecker" => "${{ inputs.leanchecker }}" } }]
+        )
+      }
+    ),
+    "with: leanchecker must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-nanoda-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "nanoda" => "${{ inputs.nanoda }}" } }]
+        )
+      }
+    ),
+    "with: nanoda must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-axiom-audit-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "axiom-audit" => "${{ inputs.axiom-audit }}" } }]
+        )
+      }
+    ),
+    "with: axiom-audit must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-mk-all-args-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "mk_all-args" => "${{ inputs.mk_all-args }}" } }]
+        )
+      }
+    ),
+    "with: mk_all-args must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-test-args-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "test-args" => "${{ matrix.test-args }}" } }]
+        )
+      }
+    ),
+    "with: test-args must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-lint-args-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "lint-args" => "${{ inputs.lint-args }}" } }]
+        )
+      }
+    ),
+    "with: lint-args must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-leanchecker-args-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "leanchecker-args" => "${{ inputs.leanchecker-args }}" } }]
+        )
+      }
+    ),
+    "with: leanchecker-args must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-nanoda-allow-sorry-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "nanoda-allow-sorry" => "${{ inputs.nanoda-allow-sorry }}" } }]
+        )
+      }
+    ),
+    "with: nanoda-allow-sorry must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-axiom-audit-allow-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "axiom-audit-allow" => "${{ inputs.axiom-audit-allow }}" } }]
+        )
+      }
+    ),
+    "with: axiom-audit-allow must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-axiom-audit-root-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "axiom-audit-root" => "${{ inputs.axiom-audit-root }}" } }]
+        )
+      }
+    ),
+    "with: axiom-audit-root must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-lake-package-directory-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "lake-package-directory" => "${{ inputs.lake-package-directory }}" } }]
+        )
+      }
+    ),
+    "with: lake-package-directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "lean-action-build-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "BUILD" => "${{ inputs.build }}" } }]
+        )
+      }
+    ),
+    "with: build must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-build-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "build" => "${{ inputs.build }}" } }
+      }
+    ),
+    "with: build must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
     "job-with-output-inputs-interpolation",
     valid_template_fixture.merge(
       "jobs" => {
@@ -7253,6 +7499,33 @@ assert_true(
       )
     ),
     "with: tools must not interpolate unvalidated ${{ }} expressions"
+  ]  ,
+  [
+    "composite-lean-action-build-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "build" => "${{ inputs.build }}" } }]
+      )
+    ),
+    "with: build must not interpolate unvalidated ${{ }} expressions"
+  ]  ,
+  [
+    "composite-lean-action-nanoda-allow-sorry-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "nanoda-allow-sorry" => "${{ inputs.nanoda-allow-sorry }}" } }]
+      )
+    ),
+    "with: nanoda-allow-sorry must not interpolate unvalidated ${{ }} expressions"
+  ]  ,
+  [
+    "composite-lean-action-lake-package-directory-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Lean", "uses" => "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", "with" => { "lake-package-directory" => "${{ inputs.lake-package-directory }}" } }]
+      )
+    ),
+    "with: lake-package-directory must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
