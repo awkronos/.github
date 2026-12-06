@@ -675,8 +675,20 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         # variant — action inputs are case-insensitive) substitutes an
         # unpinned code source / revision that the later run: steps then
         # execute (install/test/lint), exactly like an unpinned action,
-        # while persist-credentials: false still passes above. Benign
-        # with: wiring (fetch-depth, clean, ...) stays legitimate.
+        # while persist-credentials: false still passes above. The
+        # remaining caller-supplied checkout inputs are the same hole one
+        # field over: path: selects the checkout destination, so a literal
+        # ../sibling traversal or ${{ inputs.path }} writes the checked-out
+        # tree (and its .git/config) into a sibling job's workspace or
+        # runner-temp on the shared self-hosted pool -- the same traversal
+        # class already banned for working-directory: -- while token:/ssh-key:
+        # supply credential material checkout writes to the runner (git
+        # config extraheader / ssh key file) before any validating run:
+        # script can screen it, on a pool whose filesystem outlives the job.
+        # Benign with: wiring (fetch-depth, clean, submodules, ...) stays
+        # legitimate: those select repo-inherent content (depth, recursion,
+        # LFS objects from the checked-out repo itself), not a
+        # caller-chosen destination or credential.
         if step["uses"].to_s.downcase.start_with?("actions/checkout@")
           checkout_with = step["with"]
           if checkout_with.is_a?(Hash)
@@ -686,6 +698,15 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
             end
             if checkout_keys.include?("ref")
               errors << "#{label}: step #{step["name"].inspect} must not override checkout ref: (unpinned revision substitution bypasses the SHA pin audit)"
+            end
+            if checkout_keys.include?("path")
+              errors << "#{label}: step #{step["name"].inspect} must not override checkout path: (caller-selected checkout destination writes outside the job workspace on the shared self-hosted runner, bypassing the working-directory traversal audit)"
+            end
+            if checkout_keys.include?("token")
+              errors << "#{label}: step #{step["name"].inspect} must not override checkout token: (caller-supplied credential material is written to runner git config before any validating run script can screen it)"
+            end
+            if checkout_keys.include?("ssh-key")
+              errors << "#{label}: step #{step["name"].inspect} must not override checkout ssh-key: (caller-supplied key material is written to the shared runner filesystem before any validating run script can screen it)"
             end
           end
         end
@@ -764,7 +785,10 @@ def audit_composite_action_doc(label, data)
     end
     # Same code-source substitution hole as in workflows: repository:/ref:
     # on a composite checkout step checks out unpinned code the composite's
-    # own run: steps then execute. Keys matched case-insensitively.
+    # own run: steps then execute, and path:/token:/ssh-key: select the
+    # caller-chosen destination and credential material checkout writes to
+    # the shared runner before any validating run: script can screen it.
+    # Keys matched case-insensitively.
     if step["uses"].to_s.downcase.start_with?("actions/checkout@")
       checkout_with = step["with"]
       if checkout_with.is_a?(Hash)
@@ -774,6 +798,15 @@ def audit_composite_action_doc(label, data)
         end
         if checkout_keys.include?("ref")
           errors << "#{label}: step #{step["name"].inspect} must not override checkout ref: (unpinned revision substitution bypasses the SHA pin audit)"
+        end
+        if checkout_keys.include?("path")
+          errors << "#{label}: step #{step["name"].inspect} must not override checkout path: (caller-selected checkout destination writes outside the job workspace on the shared self-hosted runner, bypassing the working-directory traversal audit)"
+        end
+        if checkout_keys.include?("token")
+          errors << "#{label}: step #{step["name"].inspect} must not override checkout token: (caller-supplied credential material is written to runner git config before any validating run script can screen it)"
+        end
+        if checkout_keys.include?("ssh-key")
+          errors << "#{label}: step #{step["name"].inspect} must not override checkout ssh-key: (caller-supplied key material is written to the shared runner filesystem before any validating run script can screen it)"
         end
       end
     end
@@ -1440,6 +1473,71 @@ assert_true(
       }
     ),
     "must not override checkout repository:"
+  ],
+  [
+    "checkout-path-literal-traversal",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "path" => "../sibling-workspace" } }
+          ]
+        )
+      }
+    ),
+    "must not override checkout path:"
+  ],
+  [
+    "checkout-path-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "path" => "${{ inputs.checkout-path }}" } }
+          ]
+        )
+      }
+    ),
+    "must not override checkout path:"
+  ],
+  [
+    "checkout-token-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "token" => "${{ secrets.PAT }}" } }
+          ]
+        )
+      }
+    ),
+    "must not override checkout token:"
+  ],
+  [
+    "checkout-ssh-key-literal",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "ssh-key" => "${{ secrets.SSH_KEY }}" } }
+          ]
+        )
+      }
+    ),
+    "must not override checkout ssh-key:"
+  ],
+  [
+    "checkout-path-token-sshkey-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "Path" => "${{ inputs.p }}", "TOKEN" => "pat", "SSH-KEY" => "key" } }
+          ]
+        )
+      }
+    ),
+    "must not override checkout path:"
   ],
   [
     "step-env-on-uses-matrix-interpolation",
@@ -2562,6 +2660,24 @@ assert_true(
       )
     ),
     "must not override checkout ref:"
+  ],
+  [
+    "composite-checkout-path-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "path" => "${{ inputs.checkout-path }}" } }]
+      )
+    ),
+    "must not override checkout path:"
+  ],
+  [
+    "composite-checkout-token-sshkey-case-variant",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "TOKEN" => "${{ secrets.PAT }}", "SSH-KEY" => "key" } }]
+      )
+    ),
+    "must not override checkout token:"
   ],
   [
     "composite-uses-step-env-interpolation",
