@@ -846,6 +846,25 @@ end
 # caller-supplied credential material one action over. Both now
 # hold to the same presence ban; keys stay matched
 # case-insensitively and the shared function already covers
+# job-level reusable-call with: and composite steps. The
+# registry-credentials input is the same hole one input name
+# over again, with a longer-lived payload: anchore/scan-action
+# and anchore/sbom-action spell the container-registry
+# authentication blob `registry-credentials:` (the exact
+# input name their action.yml documents -- a JSON object
+# mapping registry host to username/password/token entries
+# the action writes into its docker client config to pull
+# private images), one input name over from the
+# already-gated `registry-password:` on the same actions,
+# and its underscore twin `registry_credentials:` is the
+# separator shape one away from the same hand-off. So
+# `registry-credentials: ${{ inputs.registry-credentials }}`
+# passed this audit with zero errors while the runner
+# received caller-supplied registry authentication unscreened
+# -- credentials that outlive the run for any private-registry
+# pull the scanner performs on the shared self-hosted pool.
+# Both now hold to the same presence ban; keys stay matched
+# case-insensitively and the shared function already covers
 # job-level reusable-call with: and composite steps. Static
 # non-credential with: wiring stays legitimate -- a bare `username:`
 # or `server-username:` (no secret
@@ -881,6 +900,7 @@ CREDENTIAL_MATERIAL_WITH_KEYS = %w[
   repositories enterprise registry-auth scope
   github-pat token-setup-trivy registry-password
   app-private-key github_token branch-token
+  registry-credentials registry_credentials
 ].freeze
 
 # create-github-app-token's `permission-*` input family (see above):
@@ -1529,7 +1549,8 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         # access_token_scopes:/access_token_subject:/id_token_audience:/
         # auth-type:/repositories:/enterprise:/registry-auth:/scope:/
         # github-pat:/token-setup-trivy:/registry-password:/
-        # app-private-key:/github_token:/branch-token:/permission-*
+        # app-private-key:/github_token:/branch-token:/
+        # registry-credentials:/registry_credentials:/permission-*
         # family)
         # input forwards caller-supplied credential material to the callee
         # (which declares it as an input and may write it to the runner --
@@ -6539,6 +6560,59 @@ assert_true(
     "must not specify credential-material with: branch-token:"
   ],
   [
+    "anchore-registry-credentials-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "registry-credentials" => "${{ inputs.registry-credentials }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: registry-credentials:"
+  ],
+  [
+    "anchore-registry-credentials-static",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "SBOM", "uses" => "anchore/sbom-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "registry-credentials" => '{"registry.example.com":{"username":"robot","password":"hunter2","token":"tok"}}' } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: registry-credentials:"
+  ],
+  [
+    "anchore-registry-credentials-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "REGISTRY-CREDENTIALS" => "${{ inputs.registry-credentials }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: registry-credentials:"
+  ],
+  [
+    "sbom-registry-credentials-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "SBOM", "uses" => "anchore/sbom-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "registry_credentials" => "${{ matrix.registry-credentials }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: registry_credentials:"
+  ],
+  [
+    "job-with-registry-credentials-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "registry-credentials" => "${{ inputs.registry-credentials }}" } }
+      }
+    ),
+    "must not specify credential-material with: registry-credentials:"
+  ],
+  [
     "checkout-case-variant-persist-credentials-true",
     valid_template_fixture.merge(
       "jobs" => {
@@ -7876,6 +7950,24 @@ assert_true(
       )
     ),
     "must not specify credential-material with: branch-token:"
+  ],
+  [
+    "composite-anchore-registry-credentials-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "registry-credentials" => "${{ inputs.registry-credentials }}" } }]
+      )
+    ),
+    "must not specify credential-material with: registry-credentials:"
+  ],
+  [
+    "composite-anchore-registry-credentials-case-variant",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "SBOM", "uses" => "anchore/sbom-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "Registry-Credentials" => "${{ inputs.registry-credentials }}" } }]
+      )
+    ),
+    "must not specify credential-material with: registry-credentials:"
   ],
   [
     "composite-checkout-case-variant-persist-credentials-true",
