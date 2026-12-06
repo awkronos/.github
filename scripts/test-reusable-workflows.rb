@@ -357,12 +357,77 @@ end
 # caller-chosen platforms. All eight now hold to the same sanctioned
 # set; keys stay matched case-insensitively and the shared function
 # already covers job-level reusable-call with: and composite steps.
+# The toolchain-download, build-execution and
+# resource-selection spellings are the same holes one action over
+# again, and several are singular/underscore neighbours of gated
+# keys. actions/setup-go's `go-download-base-url:` names the base URL
+# the setup action downloads the Go toolchain tarball from -- a
+# network destination one input name over from the already-gated
+# registry-url:/source-url:, and the downloaded toolchain is
+# executed, so a caller mirror whose tarballs the runner installs is
+# the registry-url hole on the Go toolchain. sigstore/cosign-
+# installer's `install-dir:` names the directory the cosign binary
+# is installed to (an install destination one input name over from
+# the already-gated tool-dir:/tool-bin-dir:). docker/build-push-
+# action's `target:` names the Dockerfile stage the builder builds
+# -- which stage's RUN instructions execute, a code-bearing
+# destination one input name over from the already-gated
+# dockerfile:/file: -- and its `network:` names the networking mode
+# for the build's RUN instructions (host network hands the build
+# the runner's own network, a network destination one input name
+# over from the already-gated endpoint:). docker/setup-buildx-
+# action's `driver:` names the BuildKit builder driver the build
+# runs under (the exact analogue of build-push's already-gated
+# builder:), and docker/metadata-action's `flavor:` sets the
+# prefix/suffix applied to every generated tag (image-reference
+# selection one input name over from the already-gated
+# tags:/images:). peter-evans/create-pull-request's `branch:` names
+# the branch the action pushes its commit to and its `base:` names
+# the base branch the pull request targets -- the exact analogues of
+# download-artifact's already-gated repository: (a foreign ref
+# destination) and gh-release's already-gated target_commitish:
+# (revision selection) -- while peter-evans/create-or-update-
+# comment's `comment-id:` names the comment the action edits, the
+# exact analogue of its own already-gated issue-number: (resource
+# selection). actions/upload-release-asset's `asset_name:` names the
+# asset the upload lands as (the singular/underscore neighbour of
+# the already-gated asset_path: on the same action), and
+# actions/attest's `subject-name:`/`subject-digest:` name the
+# subject the attestation is generated for (the attested artifact/
+# image selected, the exact analogues of download-artifact's
+# already-gated name:/pattern: and run-id:). anchore/scan-action's
+# `image:` names the image the scanner pulls and scans (the
+# singular neighbour of the already-gated images:) and its
+# `output-file:` names the report file the scanner writes (a
+# filesystem destination one input name over from the already-gated
+# path:/dest:). github/codeql-action/init's `config-file:` names
+# the CodeQL config file the init step reads (the exact analogue of
+# bake-file:/jdkfile:) and its `db-location:` names the directory
+# the CodeQL database is written to (a filesystem destination one
+# input name over from path:). aws-actions/configure-aws-
+# credentials' `http-proxy:` names the proxy the AWS SDK routes its
+# STS credential calls through (a network destination one input
+# name over from the already-gated github-api-url:/endpoint: --
+# every assume-role call, and the minted credentials it returns,
+# transit the caller-chosen proxy). All seventeen passed this audit
+# with zero errors while the runner downloaded a toolchain from a
+# caller mirror, installed a binary to a caller directory, built a
+# caller-selected stage under a caller-chosen network mode and
+# builder driver, tagged images with caller flavor, pushed a pull
+# request to a caller branch, edited a caller comment, uploaded a
+# caller-named asset, attested a caller-selected subject, scanned
+# a caller-chosen image, read a caller config file, wrote a caller
+# database directory, and routed credential calls through a caller
+# proxy on the shared self-hosted pool. All seventeen now hold to
+# the same sanctioned set; keys stay matched case-insensitively and
+# the shared function already covers job-level reusable-call with:
+# and composite steps.
 # Non-destination release wiring stays legitimate: gh-release `body:`/
 # `draft:`/`prerelease:` and cache
 # `key:`/`restore-keys:` and `cache-dependency-path:` are not
 # destinations (the latter is not an exact destination key) and keep
 # their existing sanctioned interpolations.
-ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms].freeze
+ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy].freeze
 
 def action_with_destination_errors(label, with_node, context)
   return [] unless with_node.is_a?(Hash)
@@ -1908,7 +1973,19 @@ assert_true(
   ["static-azure-wiring", "azure/login@0057852bfaa89a56745cba8c7296529d2fc39830", { "environment" => "AzureUSGovernment", "allow-no-subscriptions" => "true", "enable-AzPSSession" => "true", "mask-client-id" => "true" }],
   ["static-app-token-wiring", "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", { "owner" => "awkronos", "skip-token-revoke" => "true" }],
   ["static-google-token-wiring", "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", { "token_format" => "access_token", "access_token_lifetime" => "3600s", "id_token_include_email" => "true" }],
-  ["static-docker-login-wiring", "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "logout" => "true", "ecr" => "true" }]
+  ["static-docker-login-wiring", "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "logout" => "true", "ecr" => "true" }],
+  ["static-go-download-base-url", "actions/setup-go@0057852bfaa89a56745cba8c7296529d2fc39830", { "go-download-base-url" => "https://go.dev/dl" }],
+  ["static-cosign-install-dir", "sigstore/cosign-installer@0057852bfaa89a56745cba8c7296529d2fc39830", { "install-dir" => "/usr/local/bin" }],
+  ["static-build-push-target-network", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "target" => "runtime", "network" => "default" }],
+  ["static-buildx-driver", "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "driver" => "docker-container" }],
+  ["static-metadata-flavor", "docker/metadata-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "flavor" => "latest=false" }],
+  ["static-create-pr-branch-base", "peter-evans/create-pull-request@0057852bfaa89a56745cba8c7296529d2fc39830", { "branch" => "create-pull-request/patch", "base" => "main" }],
+  ["static-comment-id", "peter-evans/create-or-update-comment@0057852bfaa89a56745cba8c7296529d2fc39830", { "comment-id" => "1234567890" }],
+  ["static-asset-name", "actions/upload-release-asset@0057852bfaa89a56745cba8c7296529d2fc39830", { "asset_name" => "app.tar.gz" }],
+  ["static-attest-subject", "actions/attest@0057852bfaa89a56745cba8c7296529d2fc39830", { "subject-name" => "ghcr.io/awkronos/app", "subject-digest" => "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }],
+  ["static-anchore-image-output-file", "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "image" => "ghcr.io/awkronos/app:latest", "output-file" => "scan.sarif" }],
+  ["static-codeql-config-file-db-location", "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "config-file" => "./codeql-config.yml", "db-location" => "${{ runner.temp }}/codeql-db" }],
+  ["static-aws-http-proxy", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", { "http-proxy" => "http://proxy.internal:8080" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -4654,6 +4731,211 @@ assert_true(
       }
     ),
     "with: upload_url must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-go-download-base-url-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Go", "uses" => "actions/setup-go@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "go-download-base-url" => "${{ inputs.go-mirror }}" } }]
+        )
+      }
+    ),
+    "with: go-download-base-url must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "cosign-install-dir-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Install cosign", "uses" => "sigstore/cosign-installer@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "install-dir" => "${{ inputs.install-dir }}" } }]
+        )
+      }
+    ),
+    "with: install-dir must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-target-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "target" => "${{ inputs.build-stage }}" } }]
+        )
+      }
+    ),
+    "with: target must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-network-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "network" => "${{ inputs.build-network }}" } }]
+        )
+      }
+    ),
+    "with: network must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "buildx-driver-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Set up Buildx", "uses" => "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "driver" => "${{ inputs.builder-driver }}" } }]
+        )
+      }
+    ),
+    "with: driver must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "metadata-flavor-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Metadata", "uses" => "docker/metadata-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "flavor" => "${{ inputs.tag-flavor }}" } }]
+        )
+      }
+    ),
+    "with: flavor must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "create-pr-branch-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Create PR", "uses" => "peter-evans/create-pull-request@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "branch" => "${{ inputs.pr-branch }}" } }]
+        )
+      }
+    ),
+    "with: branch must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "create-pr-base-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Create PR", "uses" => "peter-evans/create-pull-request@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "base" => "${{ inputs.pr-base }}" } }]
+        )
+      }
+    ),
+    "with: base must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "comment-id-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Comment", "uses" => "peter-evans/create-or-update-comment@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "comment-id" => "${{ inputs.comment-id }}" } }]
+        )
+      }
+    ),
+    "with: comment-id must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "asset-name-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Upload asset", "uses" => "actions/upload-release-asset@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "ASSET_NAME" => "${{ inputs.asset-name }}" } }]
+        )
+      }
+    ),
+    "with: asset_name must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "attest-subject-name-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Attest", "uses" => "actions/attest@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "subject-name" => "${{ inputs.subject }}" } }]
+        )
+      }
+    ),
+    "with: subject-name must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "attest-subject-digest-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Attest", "uses" => "actions/attest@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "subject-digest" => "${{ inputs.digest }}" } }]
+        )
+      }
+    ),
+    "with: subject-digest must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "anchore-image-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "image" => "${{ inputs.scan-image }}" } }]
+        )
+      }
+    ),
+    "with: image must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "anchore-output-file-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "output-file" => "${{ inputs.report-file }}" } }]
+        )
+      }
+    ),
+    "with: output-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-config-file-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Init CodeQL", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "config-file" => "${{ inputs.codeql-config }}" } }]
+        )
+      }
+    ),
+    "with: config-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-db-location-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Init CodeQL", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "db-location" => "${{ inputs.db-location }}" } }]
+        )
+      }
+    ),
+    "with: db-location must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "aws-http-proxy-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Configure AWS", "uses" => "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "http-proxy" => "${{ inputs.proxy }}" } }]
+        )
+      }
+    ),
+    "with: http-proxy must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-target-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "target" => "${{ inputs.build-stage }}" } }
+      }
+    ),
+    "with: target must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-branch-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "branch" => "${{ inputs.pr-branch }}" } }
+      }
+    ),
+    "with: branch must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
