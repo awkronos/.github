@@ -198,7 +198,10 @@ end
 # `skip-dirs:`, `skip-files:`, `artifact-name:`, `sarif_file:`,
 # `sarif-file:`, `upload:`, `category:`, `checkout_path:`,
 # `body-file:`, `docker-image:`, `target-file:`, `command:`,
-# `args:`) or a network destination (`registry-url:`, `registry:`,
+# `args:`, `push:`, `load:`, `pull:`, `provenance:`, `attests:`,
+# `skip-db-update:`, `skip-java-db-update:`, `skip-policy-update:`,
+# `output-format:`, `only-fixed:`, `image-digest:`,
+# `if-no-files-found:`) or a network destination (`registry-url:`, `registry:`,
 # `endpoint:`,
 # `source-url:`, `github-api-url:`) are evaluated by
 # the runner before
@@ -700,7 +703,63 @@ end
 # (body_file, docker_image, target_file) are derived mechanically,
 # and the shared function already covers job-level reusable-call
 # with: and composite steps.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args].freeze
+# The build-execution spellings are the same execution-selection
+# hole one action over from the already-gated build-push tags:/
+# builder:/target:/network: family, on the same action:
+# docker/build-push-action's `push:` decides whether the builder
+# pushes the built image to the tagged registries with the job's
+# docker credentials (caller selecting `push: ${{ inputs.push }}`
+# turns a build-only verification job into a publish job), its
+# `load:` decides whether the image is loaded into the runner's
+# docker image store, its `pull:` decides whether base images are
+# pulled from their registries before the build, and its
+# `provenance:`/`attests:` decide which supply-chain attestations
+# the builder generates for the image. All five passed this audit
+# with zero errors while the runner published, loaded, pulled and
+# attested unscreened on the shared self-hosted pool. All five now
+# hold to the same sanctioned set (static selections stay
+# legitimate; a template author choosing `push: "false"` is a
+# deliberate build-only gate, while a caller expression choosing
+# it is unscreened publishing); keys stay matched case-
+# insensitively and the shared function already covers job-level
+# reusable-call with: and composite steps.
+# The scanner-delivery spellings are the same false-green hole
+# one shape over from the already-gated trivy/anchore check
+# selection, on the same two scanner actions and the artifact
+# uploader: aquasecurity/trivy-action's `skip-db-update:`/
+# `skip-java-db-update:`/`skip-policy-update:` skip the
+# vulnerability, Java and policy database updates the scan runs
+# against (caller selecting `skip-db-update: ${{ inputs.skip }}`
+# scans against a stale or empty database and reports nothing a
+# gate can fail on); anchore/scan-action's `output-format:` names
+# the report format (caller selecting `table` produces no SARIF
+# for the upload gate to consume -- the exact analogue of the
+# already-gated trivy `format:`), its `only-fixed:` drops every
+# unfixed vulnerability from the report (the exact analogue of
+# the already-gated trivy `ignore-unfixed:`), and its
+# `image-digest:` names the exact image digest the scanner pulls
+# and scans (the digest twin of the already-gated `image:` on
+# the same action); and actions/upload-artifact's
+# `if-no-files-found:` names the failure behaviour when no files
+# match (caller selecting `ignore` reports a missing build
+# artifact as success). All seven passed this audit with zero
+# errors while the caller muted whole scanner data families, the
+# report format, the unfixed findings and the artifact delivery
+# unscreened -- the exact false-green loss already banned for
+# scanner check selection, thresholds and the lean-action
+# verification selection, one action over -- because the
+# destination list held only what-is-read/written and
+# which-checks-run inputs, never whether-and-how results are
+# delivered where the gate reads them. All seven now hold to the
+# same sanctioned set (static selections stay legitimate; a
+# template author choosing `output-format: table` is a deliberate
+# report gate, while a caller expression choosing it is
+# unscreened loosening); keys stay matched case-insensitively,
+# the hyphen/underscore twins (skip_db_update, image_digest,
+# output_format, only_fixed, if_no_files_found) are derived
+# mechanically, and the shared function already covers job-level
+# reusable-call with: and composite steps.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -7320,6 +7379,287 @@ end
       "jobs" => {
         "verify" => valid_template_fixture.dig("jobs", "verify").merge(
           "steps" => [{ "name" => "Scan", "uses" => "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "args" => "--file=package.json" } }]
+        )
+      }
+    )
+  ]
+].each do |case_name, ok_doc|
+  assert_true(
+    audit_workflow_or_template_doc(case_name, ok_doc, require_workflow_call: false).empty?,
+    "validator self-test #{case_name} must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Self-test the build-execution and scanner-delivery with: inputs (push,
+# load, pull, provenance, attests, skip-db-update, skip-java-db-update,
+# skip-policy-update, output-format, only-fixed, image-digest,
+# if-no-files-found): each decides whether the builder publishes, which
+# base images it pulls, which attestations it generates, whether the
+# scanner updates its vulnerability database, which report format it
+# emits, which vulnerabilities it reports, which image digest it scans
+# or whether a missing artifact fails the job -- the same execution /
+# false-green selection one input name over from the already-gated
+# tags/builder/fail-build/format spellings -- but none of them was in the
+# destination list, so each template below passed with zero errors.
+# Prove each is flagged (step, job-level reusable-call and composite
+# shapes, case variants and separator twins), and that static and
+# sanctioned-composition values stay green.
+[
+  [
+    "build-push-push-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "push" => "${{ inputs.push }}" } }]
+        )
+      }
+    ),
+    "with: push must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-push-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "PUSH" => "${{ inputs.push }}" } }]
+        )
+      }
+    ),
+    "with: push must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-load-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "load" => "${{ inputs.load }}" } }]
+        )
+      }
+    ),
+    "with: load must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-pull-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "pull" => "${{ inputs.pull }}" } }]
+        )
+      }
+    ),
+    "with: pull must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-provenance-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "provenance" => "${{ inputs.provenance }}" } }]
+        )
+      }
+    ),
+    "with: provenance must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "build-push-attests-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "attests" => "${{ inputs.attests }}" } }]
+        )
+      }
+    ),
+    "with: attests must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-skip-db-update-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "skip-db-update" => "${{ inputs.skip-db }}" } }]
+        )
+      }
+    ),
+    "with: skip-db-update must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-skip-db-update-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "skip_db_update" => "${{ inputs.skip-db }}" } }]
+        )
+      }
+    ),
+    "with: skip_db_update must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-skip-java-db-update-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "skip-java-db-update" => "${{ inputs.skip-java-db }}" } }]
+        )
+      }
+    ),
+    "with: skip-java-db-update must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-skip-policy-update-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "skip-policy-update" => "${{ inputs.skip-policy }}" } }]
+        )
+      }
+    ),
+    "with: skip-policy-update must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "anchore-output-format-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "output-format" => "${{ inputs.format }}" } }]
+        )
+      }
+    ),
+    "with: output-format must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "anchore-only-fixed-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "only-fixed" => "${{ inputs.only-fixed }}" } }]
+        )
+      }
+    ),
+    "with: only-fixed must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "anchore-image-digest-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "image-digest" => "${{ inputs.digest }}" } }]
+        )
+      }
+    ),
+    "with: image-digest must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "upload-artifact-if-no-files-found-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Upload", "uses" => "actions/upload-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "if-no-files-found" => "${{ inputs.on-missing }}" } }]
+        )
+      }
+    ),
+    "with: if-no-files-found must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "upload-artifact-if-no-files-found-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Upload", "uses" => "actions/upload-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "if_no_files_found" => "${{ inputs.on-missing }}" } }]
+        )
+      }
+    ),
+    "with: if_no_files_found must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-push-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "push" => "${{ inputs.push }}" } }
+      }
+    ),
+    "with: push must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-skip-db-update-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "skip-db-update" => "${{ inputs.skip-db }}" } }
+      }
+    ),
+    "with: skip-db-update must not interpolate unvalidated ${{ }} expressions"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+[
+  [
+    "composite-build-push-push-interpolated",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "push" => "${{ inputs.push }}" } }] } },
+    "with: push must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-trivy-skip-db-update-interpolated",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "skip-db-update" => "${{ inputs.skip-db }}" } }] } },
+    "with: skip-db-update must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-upload-artifact-if-no-files-found-interpolated",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Upload", "uses" => "actions/upload-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "if-no-files-found" => "${{ inputs.on-missing }}" } }] } },
+    "with: if-no-files-found must not interpolate unvalidated ${{ }} expressions"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_composite_action_doc(case_name, bad_doc)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+# Static and sanctioned-composition values of the new keys stay
+# legitimate (the gate holds the interpolated selection, not the
+# input name's presence).
+[
+  [
+    "static-build-push-execution-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Build", "uses" => "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "push" => "false", "load" => "true", "pull" => "true", "provenance" => "true", "attests" => "type=provenance" } }]
+        )
+      }
+    )
+  ],
+  [
+    "static-trivy-skip-db-update-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "skip-db-update" => "false", "skip-java-db-update" => "false", "skip-policy-update" => "false" } }]
+        )
+      }
+    )
+  ],
+  [
+    "static-anchore-output-format-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "output-format" => "sarif", "only-fixed" => "false", "image-digest" => "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" } }]
+        )
+      }
+    )
+  ],
+  [
+    "static-upload-artifact-if-no-files-found-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Upload", "uses" => "actions/upload-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "if-no-files-found" => "error" } }]
         )
       }
     )
