@@ -122,6 +122,30 @@ def collect_strings(node, out = [])
   out
 end
 
+# YAML 1.1 boolean synonyms are a parser-divergence hole in the
+# persist-credentials gate below. Ruby's Psych parses `no`/`No`/`NO` and
+# `off`/`Off`/`OFF` as boolean false, so `persist-credentials: off` satisfies
+# `dig("with", "persist-credentials") == false` and passes this audit. The
+# GitHub platform does not use YAML 1.1 booleans (the `on:` trigger key --
+# parsed as boolean true by Psych, as the string "on" by the platform --
+# proves the two parsers differ), so it hands checkout the string "off"/"no",
+# which is not "false" and which checkout's boolean handling does not accept
+# as disabling credential persistence -- the parsed gate can therefore no
+# longer prove its own property for these spellings. They are banished at
+# the raw-text level alongside the tab-indentation check. True-side synonyms
+# (`yes`/`on`) need no raw rule: Psych reads them as true and the parsed
+# gate already rejects them. Single-letter `n`/`y` are not booleans in
+# Psych and are rejected as strings by the parsed gate, so they are out of
+# scope here. Quoted spellings parse as strings and are already rejected by
+# the parsed gate, so they are not matched either.
+PERSIST_CREDENTIALS_YAML11_FALSE_RE = /persist-credentials\s*:\s*(?:no|off)\b/i.freeze
+
+def yaml_boolean_synonym_errors(label, raw)
+  return [] unless raw.to_s.match?(PERSIST_CREDENTIALS_YAML11_FALSE_RE)
+
+  ["#{label}: persist-credentials must be the canonical false (YAML 1.1 no/off are parsed as false by this audit but handed to checkout as strings by the platform, evading the credential-persistence gate)"]
+end
+
 # Validates SHA-keyed main concurrency, least-privilege permissions, 40-hex SHA action pins,
 # self-hosted runner labels, and zero inline ${{ }} in any `run:` block. Returns an array of violations.
 def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
@@ -937,6 +961,54 @@ assert_true(
   )
 end
 
+# Self-test the YAML 1.1 boolean-synonym raw scan: `persist-credentials: off`
+# (or `no`) is parsed as boolean false by this Ruby audit but handed to the
+# checkout action as the string "off"/"no" by the GitHub platform (which does
+# not use YAML 1.1 booleans -- the `on:` key proves it), so the parsed-doc
+# gate alone cannot prove credentials will not persist. Prove each spelling
+# passes the parsed audit yet the raw scan flags it (non-vacuous), and that
+# canonical `false` stays clean.
+%w[off Off OFF no No NO].each do |synonym|
+  raw_bad = <<~YAML
+    name: Template Fixture
+    on: [push]
+    concurrency:
+      group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    permissions:
+      contents: read
+    jobs:
+      verify:
+        permissions:
+          contents: read
+        runs-on: [self-hosted, macOS, ARM64, light, ci-pool]
+        steps:
+          - name: Checkout
+            uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+            with:
+              persist-credentials: #{synonym}
+  YAML
+  parsed = YAML.safe_load(raw_bad, aliases: false)
+  parsed_errs = audit_workflow_or_template_doc("boolean-synonym-#{synonym}", parsed, require_workflow_call: false)
+  assert_true(
+    parsed_errs.none? { |e| e.include?("persist-credentials") },
+    "boolean synonym #{synonym.inspect} must pass the parsed audit alone (proves the gap), got #{parsed_errs.inspect}"
+  )
+  raw_errs = yaml_boolean_synonym_errors("boolean-synonym-#{synonym}", raw_bad)
+  assert_true(
+    raw_errs.any? { |e| e.include?("persist-credentials") },
+    "boolean synonym #{synonym.inspect} must be flagged by the raw scan, got #{raw_errs.inspect}"
+  )
+end
+assert_true(
+  yaml_boolean_synonym_errors("boolean-canonical", "with:\n  persist-credentials: false\n").empty?,
+  "canonical persist-credentials: false must pass the raw scan"
+)
+assert_true(
+  yaml_boolean_synonym_errors("boolean-quoted", "with:\n  persist-credentials: \"false\"\n").empty?,
+  "quoted persist-credentials: \"false\" is not a YAML 1.1 synonym and must pass the raw scan (the parsed gate still rejects the string form)"
+)
+
 # Self-test the composite action validator so its checkout-credential and pin gates stay
 # non-vacuous even though today's hosted-lean-build action never checks out.
 valid_composite_fixture = YAML.safe_load(<<~YAML, aliases: false)
@@ -1101,7 +1173,7 @@ if Dir.exist?(TEMPLATES_DIR)
     tpl_raw = File.read(tpl_path)
     assert_true(!tpl_raw.match?(/^\s*\t/), "#{rel_tpl}: tab indentation is forbidden in YAML")
     tpl_doc = YAML.safe_load(tpl_raw, aliases: false)
-    errs = audit_workflow_or_template_doc(rel_tpl, tpl_doc, require_workflow_call: false)
+    errs = yaml_boolean_synonym_errors(rel_tpl, tpl_raw) + audit_workflow_or_template_doc(rel_tpl, tpl_doc, require_workflow_call: false)
     assert_true(errs.empty?, errs.join("\n"))
   end
 end
@@ -1112,8 +1184,9 @@ action_files = Dir.glob(File.join(ACTIONS_DIR, "**/action.{yml,yaml}")).sort
 assert_true(!action_files.empty?, "expected at least hosted-lean-build composite action under .github/actions/")
 action_files.each do |action_path|
   rel_action = action_path.sub("#{ROOT}/", "")
-  action_doc = YAML.safe_load(File.read(action_path), aliases: false)
-  errs = audit_composite_action_doc(rel_action, action_doc)
+  action_raw = File.read(action_path)
+  action_doc = YAML.safe_load(action_raw, aliases: false)
+  errs = yaml_boolean_synonym_errors(rel_action, action_raw) + audit_composite_action_doc(rel_action, action_doc)
   assert_true(errs.empty?, errs.join("\n"))
 end
 
@@ -1141,7 +1214,7 @@ all_workflow_files.each do |name|
   data = YAML.safe_load(raw, aliases: false)
   parsed[name] = data
 
-  errs = audit_workflow_or_template_doc(name, data, require_workflow_call: true)
+  errs = yaml_boolean_synonym_errors(name, raw) + audit_workflow_or_template_doc(name, data, require_workflow_call: true)
   assert_true(errs.empty?, errs.join("\n"))
 
   inputs = workflow_inputs(data)
