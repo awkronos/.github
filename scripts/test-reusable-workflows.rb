@@ -1326,7 +1326,35 @@ end
 # (see the credential-list note below, which keeps them out of
 # that presence ban), so the weaker sanctioned set -- not the
 # presence ban -- is the hold.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout sparse-checkout sparse-checkout-cone-mode prefix suffix latest results_format publish_results filter fetch-tags set-safe-directory show-progress ssh-strict ssh-user server store-dir external-repository-queries gist-id skip-token-revoke logout environment token-format architecture].freeze
+# The toolchain version-channel spellings are the same unscreened
+# binary-selection hole one input name over from the already-gated
+# `architecture:` above, on the same setup actions. The setup
+# actions' `check-latest:` decides whether the newest matching
+# toolchain revision resolves instead of the pinned one,
+# setup-java's `distribution:` selects which JDK distribution
+# binary is downloaded and executed (temurin vs zulu vs graalvm vs
+# ...), setup-dotnet's `dotnet-quality:` selects the GA/preview
+# quality band of the SDK binary, setup-python's
+# `allow-prereleases:` selects whether pre-release interpreter
+# binaries are eligible, and setup-node's `lts:` selects the LTS
+# version channel (lts/*, a named LTS line, or latest) the Node
+# binary is resolved from. All five passed this audit with zero
+# errors while the runner downloaded and executed a
+# caller-selected toolchain revision/channel on the shared
+# self-hosted pool unscreened. All five now hold to the same
+# sanctioned set (static selections stay legitimate -- a template
+# author pinning `distribution: temurin` or `dotnet-quality: GA`
+# is a deliberate gate, while a caller expression choosing them
+# is unscreened selection); keys stay matched case-insensitively,
+# the hyphen/underscore twins (check_latest, dotnet_quality,
+# allow_prereleases) derive mechanically (`distribution:`/`lts:`
+# are spaceless, so they have no separator twin), and the shared
+# function already covers job-level reusable-call with: and
+# composite steps. None of the five is credential material itself
+# (see the credential-list note below, which keeps them out of
+# that presence ban), so the weaker sanctioned set -- not the
+# presence ban -- is the hold.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout sparse-checkout sparse-checkout-cone-mode prefix suffix latest results_format publish_results filter fetch-tags set-safe-directory show-progress ssh-strict ssh-user server store-dir external-repository-queries gist-id skip-token-revoke logout environment token-format architecture check-latest distribution dotnet-quality allow-prereleases lts].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -10114,6 +10142,64 @@ ROLE_EXTERNAL_ID_CREDENTIAL_FIXTURES.each do |case_name, uses, key, twin, static
   assert_true(
     errs.any? { |e| e.include?("must not specify credential-material with: #{key}:") },
     "validator self-test composite-#{case_name} must catch credential-material with: #{key}, got #{errs.inspect}"
+  )
+end
+
+# Self-test the toolchain version-channel destination spellings (see the
+# destination-list note above): the setup actions' `check-latest:`
+# selects whether the newest toolchain revision resolves instead of the
+# pinned one, setup-java's `distribution:` selects which JDK
+# distribution binary is downloaded and executed, setup-dotnet's
+# `dotnet-quality:` selects the GA/preview quality band of the SDK
+# binary, setup-python's `allow-prereleases:` selects whether
+# pre-release interpreter binaries are eligible, and setup-node's
+# `lts:` selects the LTS version channel (including `latest`) the
+# Node binary is resolved from -- all applied before any validating
+# run: script can screen them. Prove each spelling is flagged at step,
+# job and composite level, in both separator spellings, and that a
+# static selection stays legitimate.
+TOOLCHAIN_CHANNEL_DESTINATION_FIXTURES = [
+  ["setup-node-check-latest", "actions/setup-node@0057852bfaa89a56745cba8c7296529d2fc39830", "check-latest", "check_latest", false],
+  ["setup-java-distribution", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "distribution", nil, "temurin"],
+  ["setup-dotnet-quality", "actions/setup-dotnet@0057852bfaa89a56745cba8c7296529d2fc39830", "dotnet-quality", "dotnet_quality", "GA"],
+  ["setup-python-allow-prereleases", "actions/setup-python@0057852bfaa89a56745cba8c7296529d2fc39830", "allow-prereleases", "allow_prereleases", false],
+  ["setup-node-lts", "actions/setup-node@0057852bfaa89a56745cba8c7296529d2fc39830", "lts", nil, "lts/iron"]
+].freeze
+TOOLCHAIN_CHANNEL_DESTINATION_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  step_cases = [["step-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.channel }}" } }, key]]
+  step_cases << ["step-twin-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { twin => "${{ matrix.channel }}" } }, twin] if twin
+  step_cases.each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("with: #{expected_key} must not interpolate unvalidated ${{ }} expressions") },
+      "validator self-test #{sub_name} must catch with: #{expected_key} interpolation, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.channel }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test job-with-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.channel }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test composite-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  static_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+      "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => static_value } }]
+    ) }
+  )
+  assert_true(
+    audit_workflow_or_template_doc("static-#{case_name}-ok", static_doc, require_workflow_call: false).empty?,
+    "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
   )
 end
 
