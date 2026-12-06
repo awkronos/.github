@@ -202,7 +202,8 @@ end
 # `skip-db-update:`, `skip-java-db-update:`, `skip-policy-update:`,
 # `output-format:`, `only-fixed:`, `image-digest:`,
 # `if-no-files-found:`, `driver-opts:`, `buildkitd-flags:`,
-# `buildkitd-config:`, `buildkitd-config-inline:`) or a network destination (`registry-url:`, `registry:`,
+# `buildkitd-config:`, `buildkitd-config-inline:`, `mirror:`) or a
+# network destination (`registry-url:`, `registry:`,
 # `endpoint:`,
 # `source-url:`, `github-api-url:`) are evaluated by
 # the runner before
@@ -789,7 +790,25 @@ end
 # buildkitd_flags, buildkitd_config, buildkitd_config_inline)
 # are derived mechanically, and the shared function already
 # covers job-level reusable-call with: and composite steps.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline].freeze
+# The mirror spellings are the same toolchain-download hole one
+# input name over from the already-gated setup-node `registry-url:`,
+# setup-go `go-download-base-url:` and setup-dotnet `source-url:`
+# network destinations, on setup-node/setup-python themselves:
+# actions/setup-node's `mirror:` names "an alternative mirror to
+# download Node.js binaries from" and actions/setup-python's
+# `mirror:` names the "Base URL for downloading Python
+# distributions" -- in both cases the action downloads the
+# toolchain binary from that host and the runner then executes the
+# downloaded code, so `mirror: ${{ inputs.mirror }}` ran a
+# caller-chosen mirror's toolchain binary unscreened on the shared
+# self-hosted pool while this audit saw only benign setup wiring.
+# It now holds to the same sanctioned set (a template author
+# pinning `mirror: https://nodejs.org/dist` is a deliberate
+# toolchain gate, while a caller expression choosing it is
+# unscreened toolchain sourcing); the key stays matched
+# case-insensitively and the shared function already covers
+# job-level reusable-call with: and composite steps.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -1095,7 +1114,24 @@ CREDENTIAL_MATERIAL_WITH_KEYS_BASE = %w[
   github-pat token-setup-trivy registry-password
   app-private-key github_token branch-token
   registry-credentials registry_credentials
+  mirror-token
 ].freeze
+# The mirror-token input is the same credential hole one input name
+# over again, on the same two setup actions as the already-gated
+# `mirror:` above: actions/setup-node and actions/setup-python spell
+# the mirror authentication blob `mirror-token:` (documented as
+# "The token used as Authorization header when fetching from the
+# mirror" / "Sent verbatim as the Authorization header" to the mirror
+# host), one input name over from the already-gated `token:`, so
+# `mirror-token: ${{ inputs.mirror-token }}` passed this audit with
+# zero errors while the runner received caller-supplied mirror
+# authentication unscreened -- a bearer credential destined for the
+# caller-chosen mirror host itself, attached to the toolchain
+# download the `mirror:` selection above now guards. It now holds to
+# the same presence ban; keys stay matched case-insensitively, the
+# underscore twin (mirror_token) derives mechanically, and the
+# shared function already covers job-level reusable-call with: and
+# composite steps.
 # Separator twins (see above): every hyphen/underscore variant of a
 # credential key below resolves to the same INPUT_* hand-off, so the
 # twins are included mechanically rather than enumerated one at a time.
@@ -1752,8 +1788,8 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         # auth-type:/repositories:/enterprise:/registry-auth:/scope:/
         # github-pat:/token-setup-trivy:/registry-password:/
         # app-private-key:/github_token:/branch-token:/
-        # registry-credentials:/registry_credentials:/permission-*
-        # family)
+        # registry-credentials:/registry_credentials:/mirror-token:/
+        # permission-* family)
         # input forwards caller-supplied credential material to the callee
         # (which declares it as an input and may write it to the runner --
         # .npmrc, git config, docker client config -- before any validating
@@ -7868,6 +7904,185 @@ end
   assert_true(
     audit_workflow_or_template_doc(case_name, ok_doc, require_workflow_call: false).empty?,
     "validator self-test #{case_name} must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Self-test the toolchain-download mirror with: inputs (mirror,
+# mirror-token): `mirror:` names the base URL the setup action
+# downloads the toolchain binary from -- actions/setup-node's
+# "alternative mirror to download Node.js binaries from" and
+# actions/setup-python's "Base URL for downloading Python
+# distributions" -- and `mirror-token:` is the bearer token sent
+# verbatim as the Authorization header to that host. Both are the
+# toolchain-download hole one input name over from the already-gated
+# setup-node `registry-url:` (npm registry tarballs the runner
+# installs and executes), setup-go's `go-download-base-url:` (the
+# Go toolchain mirror) and setup-dotnet's `source-url:` (the NuGet
+# feed) -- but neither name was in either gate list, so each template
+# below passed with zero errors while the shared self-hosted runner
+# downloaded and executed the Node.js/Python toolchain from a
+# caller-selected host. Prove `mirror:` interpolation is flagged
+# (step, job-level reusable-call and composite shapes, case
+# variants) and that a static mirror stays green, and prove
+# `mirror-token:` presence is flagged on the same shapes (presence,
+# not interpolation -- the action writes the token to the download
+# request before any validating run: script can screen it, exactly
+# like the checkout token:/ssh-key: ban).
+[
+  [
+    "setup-node-mirror-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node", "uses" => "actions/setup-node@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "mirror" => "${{ inputs.mirror }}" } }]
+        )
+      }
+    ),
+    "with: mirror must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-python-mirror-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Python", "uses" => "actions/setup-python@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "mirror" => "${{ inputs.mirror }}" } }]
+        )
+      }
+    ),
+    "with: mirror must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-node-mirror-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node", "uses" => "actions/setup-node@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "MIRROR" => "${{ inputs.mirror }}" } }]
+        )
+      }
+    ),
+    "with: mirror must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-mirror-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "mirror" => "${{ inputs.mirror }}" } }
+      }
+    ),
+    "with: mirror must not interpolate unvalidated ${{ }} expressions"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+[
+  [
+    "composite-setup-node-mirror-interpolated",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup Node", "uses" => "actions/setup-node@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "mirror" => "${{ inputs.mirror }}" } }] } },
+    "with: mirror must not interpolate unvalidated ${{ }} expressions"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_composite_action_doc(case_name, bad_doc)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+# A static mirror value stays legitimate (the destination gate holds
+# the interpolated selection, not the input name's presence).
+assert_true(
+  audit_workflow_or_template_doc(
+    "static-setup-node-mirror-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node", "uses" => "actions/setup-node@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "mirror" => "https://nodejs.org/dist" } }]
+        )
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "validator self-test static-setup-node-mirror-ok must pass audit_workflow_or_template_doc"
+)
+
+[
+  [
+    "setup-node-mirror-token-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node", "uses" => "actions/setup-node@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "mirror-token" => "${{ inputs.mirror-token }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: mirror-token:"
+  ],
+  [
+    "setup-node-mirror-token-static",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node", "uses" => "actions/setup-node@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "mirror-token" => "Bearer hardcoded" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: mirror-token:"
+  ],
+  [
+    "setup-node-mirror-token-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node", "uses" => "actions/setup-node@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "MIRROR-TOKEN" => "${{ inputs.mirror-token }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: mirror-token:"
+  ],
+  [
+    "setup-node-mirror-token-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node", "uses" => "actions/setup-node@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "mirror_token" => "${{ inputs.mirror-token }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: mirror_token:"
+  ],
+  [
+    "job-with-mirror-token-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "mirror-token" => "${{ inputs.mirror-token }}" } }
+      }
+    ),
+    "must not specify credential-material with: mirror-token:"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+[
+  [
+    "composite-setup-node-mirror-token-expression",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup Node", "uses" => "actions/setup-node@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "mirror-token" => "${{ inputs.mirror-token }}" } }] } },
+    "must not specify credential-material with: mirror-token:"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_composite_action_doc(case_name, bad_doc)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
   )
 end
 
