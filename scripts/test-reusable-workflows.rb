@@ -193,7 +193,9 @@ end
 # `body_path:`, `body-path:`, `tag_name:`, `target_commitish:`,
 # `issue-number:`, `upload_url:`, `builder:`, `platforms:`,
 # `image-ref:`, `scan-ref:`, `cache-dir:`, `docker-host:`, `sbom:`,
-# `vex:`, `config:`) or a
+# `vex:`, `config:`, `output:`, `template:`, `trivy-config:`,
+# `input:`, `tf-vars:`, `trivyignores:`, `ignore-policy:`,
+# `skip-dirs:`, `skip-files:`, `artifact-name:`) or a
 # network destination (`registry-url:`, `registry:`, `endpoint:`,
 # `source-url:`, `github-api-url:`) are evaluated by
 # the runner before
@@ -455,7 +457,43 @@ end
 # shared self-hosted pool. All seven now hold to the same sanctioned
 # set; keys stay matched case-insensitively and the shared function
 # already covers job-level reusable-call with: and composite steps.
-ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config].freeze
+# The scanner spellings were still not exhausted either, and several
+# are singular neighbours of already-gated keys on the same actions.
+# aquasecurity/trivy-action's `output:` writes the scan results to a
+# file with the specified name (the singular neighbour of the
+# already-gated `outputs:` on docker/build-push-action and
+# `output-file:` on anchore/scan-action), its `template:` names the
+# template file used to render the output (a file-read destination
+# one input name over from the already-gated `config:` on the
+# sibling anchore actions, and code-bearing, as Trivy executes the
+# template while rendering), its `trivy-config:` names the trivy.yaml
+# configuration file the scanner reads (the prefixed neighbour of
+# the already-gated `config:`), its `input:` names the tar file or
+# image reference the scanner scans (the exact analogue of the
+# already-gated `scan-ref:` on the same action), its `tf-vars:`
+# names the Terraform tfvars file the scanner reads for IaC scanning
+# (the exact analogue of `config-file:`), its `trivyignores:` names
+# the .trivyignore files the scanner reads to suppress findings
+# (the exact analogue of the already-gated `vex:` on
+# anchore/scan-action, one action over), its `ignore-policy:` names
+# the OPA Rego policy file the scanner reads to filter
+# vulnerabilities (a policy file the scanner executes against
+# findings, the exact analogue of `template:` one input name over),
+# and its `skip-dirs:`/`skip-files:` name the directories/files the
+# scanner traversal skips (file-selection one input name over from
+# the already-gated `files:`). anchore/sbom-action's
+# `artifact-name:` names the SBOM file the action generates and
+# uploads (the exact analogue of the already-gated `name:` on
+# actions/download-artifact, one action over). All ten passed this
+# audit with zero errors while the runner wrote scan results to a
+# caller-selected file, rendered them through a caller-selected
+# template, read caller-selected config/tfvars/ignore/policy files,
+# scanned a caller-selected tarball, skipped caller-selected paths
+# and uploaded a caller-named SBOM on the shared self-hosted pool.
+# All ten now hold to the same sanctioned set; keys stay matched
+# case-insensitively and the shared function already covers
+# job-level reusable-call with: and composite steps.
+ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name].freeze
 
 def action_with_destination_errors(label, with_node, context)
   return [] unless with_node.is_a?(Hash)
@@ -478,7 +516,8 @@ end
 # `github-token:`, `ssh-key:`/`ssh-known-hosts:`, `password:`,
 # `credentials:`, `access-token:`, `api-key:`, `client-secret:`,
 # `aws-access-key-id:`/`aws-secret-access-key:`/`aws-session-token:`,
-# `ssh-private-key:`/`private-key:`, `secrets:`/`secret-envs:`/`ssh:`)
+# `ssh-private-key:`/`private-key:`, `secrets:`/`secret-envs:`/`ssh:`,
+# `github-pat:`/`token-setup-trivy:`/`registry-password:`)
 # are the same pre-action hole one
 # field over from the destination gate above: the action writes the
 # material to the runner (setup-node writes its token into .npmrc for
@@ -618,7 +657,22 @@ end
 # shared template needs to set any action token (every action's
 # default sourcing / the job's own secrets wiring suffices), and a
 # hardcoded token is as much runner credential material as an
-# interpolated one. Static non-credential with: wiring stays
+# interpolated one. The scanner token spellings are the same hole
+# one action over again: aquasecurity/trivy-action's `github-pat:`
+# (the GitHub Personal Access Token the action submits the SBOM
+# with to the Dependency Snapshot API, one input name over from the
+# already-gated `github-token:` on every other action) and its
+# `token-setup-trivy:` (the token the setup-trivy call fetches the
+# Trivy release with, the bare neighbour of the already-gated
+# `token:`), and anchore/sbom-action's `registry-password:` (the
+# registry password the action authenticates with to pull the
+# artifact, the exact analogue of the already-gated `password:` on
+# docker/login-action, one action over) passed this audit with zero
+# errors while the runner received the same caller-supplied
+# credential material unscreened. All three now hold to the same
+# presence ban; keys stay matched case-insensitively and the shared
+# function already covers job-level reusable-call with: and
+# composite steps. Static non-credential with: wiring stays
 # legitimate -- a bare `username:` or `server-username:` (no secret
 # beside it), setup-java's `gpg-private-key-name:` (the keyring entry
 # name, not material), configure-aws-credentials' `aws-region:` (a
@@ -650,6 +704,7 @@ CREDENTIAL_MATERIAL_WITH_KEYS = %w[
   managed-session-policies delegates access_token_scopes
   access_token_subject id_token_audience auth-type
   repositories enterprise registry-auth scope
+  github-pat token-setup-trivy registry-password
 ].freeze
 
 # create-github-app-token's `permission-*` input family (see above):
@@ -1166,6 +1221,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         # subscription-id:/app-id:/managed-session-policies:/delegates:/
         # access_token_scopes:/access_token_subject:/id_token_audience:/
         # auth-type:/repositories:/enterprise:/registry-auth:/scope:/
+        # github-pat:/token-setup-trivy:/registry-password:/
         # permission-* family)
         # input forwards caller-supplied credential material to the callee
         # (which declares it as an input and may write it to the runner --
@@ -2015,7 +2071,10 @@ assert_true(
   ["static-codeql-config-file-db-location", "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "config-file" => "./codeql-config.yml", "db-location" => "${{ runner.temp }}/codeql-db" }],
   ["static-aws-http-proxy", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", { "http-proxy" => "http://proxy.internal:8080" }],
   ["static-trivy-scanner-destinations", "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "scan-ref" => ".", "image-ref" => "alpine:3.19", "cache-dir" => "${{ runner.temp }}/trivy-cache", "docker-host" => "unix:///var/run/docker.sock" }],
-  ["static-anchore-sbom-vex-config", "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "sbom" => "./sbom.json", "vex" => "./vex.json", "config" => "./grype.yaml" }]
+  ["static-anchore-sbom-vex-config", "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "sbom" => "./sbom.json", "vex" => "./vex.json", "config" => "./grype.yaml" }],
+  ["static-trivy-output-template-config", "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "output" => "results.sarif", "template" => "@/contrib/sarif.tpl", "trivy-config" => "./trivy.yaml" }],
+  ["static-trivy-input-tfvars-ignores", "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "input" => "app.tar", "tf-vars" => "./terraform.tfvars", "trivyignores" => ".trivyignore", "ignore-policy" => "./policy.rego", "skip-dirs" => "vendor", "skip-files" => "README.md" }],
+  ["static-sbom-artifact-name", "anchore/sbom-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "artifact-name" => "sbom.json", "output-file" => "sbom.json" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -5072,6 +5131,187 @@ assert_true(
       }
     ),
     "with: cache-dir must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-output-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "output" => "${{ inputs.report-file }}" } }]
+        )
+      }
+    ),
+    "with: output must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-template-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "template" => "${{ matrix.template }}" } }]
+        )
+      }
+    ),
+    "with: template must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-trivy-config-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "trivy-config" => "${{ inputs.trivy-config }}" } }]
+        )
+      }
+    ),
+    "with: trivy-config must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-input-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "input" => "${{ inputs.tarball }}" } }]
+        )
+      }
+    ),
+    "with: input must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-tf-vars-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "tf-vars" => "${{ inputs.tfvars }}" } }]
+        )
+      }
+    ),
+    "with: tf-vars must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-trivyignores-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "trivyignores" => "${{ inputs.ignores }}" } }]
+        )
+      }
+    ),
+    "with: trivyignores must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-ignore-policy-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "ignore-policy" => "${{ inputs.rego-policy }}" } }]
+        )
+      }
+    ),
+    "with: ignore-policy must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-skip-dirs-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "skip-dirs" => "${{ inputs.skip-dirs }}" } }]
+        )
+      }
+    ),
+    "with: skip-dirs must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-skip-files-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "SKIP-FILES" => "${{ inputs.skip-files }}" } }]
+        )
+      }
+    ),
+    "with: skip-files must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "sbom-artifact-name-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "SBOM", "uses" => "anchore/sbom-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "artifact-name" => "${{ inputs.artifact-name }}" } }]
+        )
+      }
+    ),
+    "with: artifact-name must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-output-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "output" => "${{ inputs.report-file }}" } }
+      }
+    ),
+    "with: output must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-template-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "template" => "${{ inputs.template }}" } }
+      }
+    ),
+    "with: template must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-github-pat-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "github-pat" => "${{ inputs.pat }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: github-pat:"
+  ],
+  [
+    "trivy-token-setup-trivy-static",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "token-setup-trivy" => "ghp_hardcoded" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: token-setup-trivy:"
+  ],
+  [
+    "sbom-registry-password-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "SBOM", "uses" => "anchore/sbom-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "registry-password" => "${{ inputs.registry-password }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: registry-password:"
+  ],
+  [
+    "sbom-registry-password-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "SBOM", "uses" => "anchore/sbom-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "REGISTRY-PASSWORD" => "hunter2" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: registry-password:"
+  ],
+  [
+    "job-with-github-pat-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "github-pat" => "${{ inputs.pat }}" } }
+      }
+    ),
+    "must not specify credential-material with: github-pat:"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -6295,6 +6535,51 @@ assert_true(
       )
     ),
     "with: sbom must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-trivy-output-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "output" => "${{ inputs.report-file }}" } }]
+      )
+    ),
+    "with: output must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-trivy-template-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "template" => "${{ inputs.template }}" } }]
+      )
+    ),
+    "with: template must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-sbom-artifact-name-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "SBOM", "uses" => "anchore/sbom-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "artifact-name" => "${{ inputs.artifact-name }}" } }]
+      )
+    ),
+    "with: artifact-name must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-trivy-github-pat-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "github-pat" => "${{ inputs.pat }}" } }]
+      )
+    ),
+    "must not specify credential-material with: github-pat:"
+  ],
+  [
+    "composite-sbom-registry-password-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "SBOM", "uses" => "anchore/sbom-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "registry-password" => "${{ inputs.registry-password }}" } }]
+      )
+    ),
+    "must not specify credential-material with: registry-password:"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
