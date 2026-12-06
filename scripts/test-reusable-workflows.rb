@@ -669,7 +669,23 @@ end
 # is unscreened loosening); keys stay matched case-insensitively
 # and the shared function already covers job-level reusable-call
 # with: and composite steps.
-ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path].freeze
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path].freeze
+# Separator twins of the destination keys (see the CodeQL
+# result-delivery note above): the runner resolves `with:` names to
+# the same INPUT_* hand-off regardless of hyphen vs underscore
+# (the already-gated package_json_file/package-json-file,
+# cache_local_path/cache-local-path, sarif_file/sarif-file and
+# body_path/body-path pairs prove it), so every hyphen/underscore
+# variant of a listed destination key is held to the same sanctioned
+# set mechanically instead of lagging one twin per change (73
+# remaining twins, e.g. registry_url, working_directory,
+# output_file, config_file, source_root, checkout-path). Matches
+# stay exact after downcasing, never substring or prefix matches,
+# so longer non-destination names stay legitimate.
+ACTION_WITH_DESTINATION_KEYS = (
+  ACTION_WITH_DESTINATION_KEYS_BASE +
+  ACTION_WITH_DESTINATION_KEYS_BASE.flat_map { |k| [k.gsub("-", "_"), k.gsub("_", "-")] }.uniq
+).freeze
 
 def action_with_destination_errors(label, with_node, context)
   return [] unless with_node.is_a?(Hash)
@@ -971,8 +987,9 @@ CREDENTIAL_MATERIAL_WITH_KEYS = (
 # create-github-app-token's `permission-*` input family (see above):
 # every input whose name starts with this prefix selects a token
 # permission level, so the prefix itself -- not any one spelling -- is
-# the credential-material key.
-CREDENTIAL_PERMISSION_PREFIX = "permission-".freeze
+# the credential-material key. The underscore twin `permission_`
+# resolves to the same INPUT_* hand-off, so it is held too.
+CREDENTIAL_PERMISSION_PREFIXES = %w[permission- permission_].freeze
 
 def credential_with_errors(label, step, context)
   with_node = step.is_a?(Hash) ? step["with"] : nil
@@ -980,7 +997,7 @@ def credential_with_errors(label, step, context)
 
   with_node.filter_map do |key, _value|
     canonical = key.to_s.downcase
-    next unless CREDENTIAL_MATERIAL_WITH_KEYS.include?(canonical) || canonical.start_with?(CREDENTIAL_PERMISSION_PREFIX)
+    next unless CREDENTIAL_MATERIAL_WITH_KEYS.include?(canonical) || CREDENTIAL_PERMISSION_PREFIXES.any? { |prefix| canonical.start_with?(prefix) }
 
     "#{label}: #{context} must not specify credential-material with: #{canonical}: (caller-supplied credential material is written to the shared runner by the action before any validating run script can screen it, the same credential hole the checkout token/ssh-key ban closed -- on this action)"
   end
@@ -1009,7 +1026,7 @@ def persist_credentials_case_variant_errors(label, step, context)
   return [] unless with_node.is_a?(Hash)
 
   with_node.filter_map do |key, value|
-    next unless key.to_s.downcase == "persist-credentials"
+    next unless key.to_s.downcase.tr("_", "-") == "persist-credentials"
     next if value == false
 
     "#{label}: #{context} actions/checkout with: persist-credentials must be false (case-variant persist-credentials key #{key.inspect} set to #{value.inspect} bypasses the exact-key dig check -- action inputs resolve case-insensitively, so a capitalised duplicate persists credentials on the shared runner even beside an explicit lowercase false)"
@@ -1875,7 +1892,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         if step["uses"].to_s.downcase.start_with?("actions/checkout@")
           checkout_with = step["with"]
           if checkout_with.is_a?(Hash)
-            checkout_keys = checkout_with.keys.map { |k| k.to_s.downcase }
+            checkout_keys = checkout_with.keys.map { |k| k.to_s.downcase.tr("_", "-") }
             if checkout_keys.include?("repository")
               errors << "#{label}: step #{step["name"].inspect} must not override checkout repository: (unpinned code-source substitution bypasses the SHA pin audit)"
             end
@@ -2013,7 +2030,7 @@ def audit_composite_action_doc(label, data)
     if step["uses"].to_s.downcase.start_with?("actions/checkout@")
       checkout_with = step["with"]
       if checkout_with.is_a?(Hash)
-        checkout_keys = checkout_with.keys.map { |k| k.to_s.downcase }
+        checkout_keys = checkout_with.keys.map { |k| k.to_s.downcase.tr("_", "-") }
         if checkout_keys.include?("repository")
           errors << "#{label}: step #{step["name"].inspect} must not override checkout repository: (unpinned code-source substitution bypasses the SHA pin audit)"
         end
@@ -6814,6 +6831,197 @@ assert_true(
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+# Self-test the separator-twin derivation for the destination,
+# checkout and permission-prefix gates: the runner resolves every
+# `with:` key to the same INPUT_* hand-off regardless of hyphen vs
+# underscore, but the destination and checkout gates matched only
+# the exact listed spelling (the credential gate already derived
+# twins mechanically). Prove each twin below is flagged (step,
+# job-level reusable-call and composite shapes), and that static
+# twins plus unambiguous false/false persist twins stay green.
+[
+  [
+    "setup-node-registry-url-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node.js", "uses" => "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", "with" => { "registry_url" => "${{ inputs.registry }}" } }]
+        )
+      }
+    ),
+    "with: registry_url must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "anchore-output-file-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "output_file" => "${{ inputs.report }}" } }]
+        )
+      }
+    ),
+    "with: output_file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-source-root-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Init CodeQL", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "source_root" => "${{ matrix.src }}" } }]
+        )
+      }
+    ),
+    "with: source_root must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "upload-sarif-checkout-path-hyphen-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Upload SARIF", "uses" => "github/upload-sarif@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "checkout-path" => "${{ inputs.path }}" } }]
+        )
+      }
+    ),
+    "with: checkout-path must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-working-directory-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "working_directory" => "${{ inputs.wd }}" } }
+      }
+    ),
+    "with: working_directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "checkout-ssh-key-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "ssh_key" => "${{ inputs.ssh }}" } }
+          ]
+        )
+      }
+    ),
+    "must not override checkout ssh-key:"
+  ],
+  [
+    "checkout-ssh-known-hosts-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "ssh_known_hosts" => "evil.example.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ" } }
+          ]
+        )
+      }
+    ),
+    "must not override checkout ssh-known-hosts:"
+  ],
+  [
+    "checkout-github-server-url-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "github_server_url" => "${{ inputs.server-url }}" } }
+          ]
+        )
+      }
+    ),
+    "must not override checkout github-server-url:"
+  ],
+  [
+    "checkout-persist-credentials-underscore-twin-true",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "persist_credentials" => true } }
+          ]
+        )
+      }
+    ),
+    "case-variant persist-credentials"
+  ],
+  [
+    "app-token-permission-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "App token", "uses" => "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "permission_contents" => "write" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: permission_contents:"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+# Static twins stay legitimate (twin derivation holds the selected
+# value, not the spelling), as does a persist twin set to false
+# beside the canonical false (every resolution agrees).
+[
+  [
+    "static-destination-underscore-twin-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node.js", "uses" => "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", "with" => { "registry_url" => "https://registry.npmjs.org/" } }]
+        )
+      }
+    )
+  ],
+  [
+    "checkout-persist-credentials-underscore-twin-both-false-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "persist_credentials" => false } }
+          ]
+        )
+      }
+    )
+  ]
+].each do |case_name, ok_doc|
+  assert_true(
+    audit_workflow_or_template_doc(case_name, ok_doc, require_workflow_call: false).empty?,
+    "validator self-test #{case_name} must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Composite-step twins: the same derivation applies one level down.
+[
+  [
+    "composite-working-directory-underscore-twin",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup", "uses" => "peter-evans/create-pull-request@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "working_directory" => "${{ inputs.wd }}" } }] } },
+    "with: working_directory must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-checkout-ssh-key-underscore-twin",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "ssh_key" => "${{ inputs.ssh }}" } }] } },
+    "must not override checkout ssh-key:"
+  ],
+  [
+    "composite-app-token-permission-underscore-twin",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "App token", "uses" => "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "permission_contents" => "write" } }] } },
+    "must not specify credential-material with: permission_contents:"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_composite_action_doc(case_name, bad_doc)
   assert_true(
     errs.any? { |e| e.include?(expected_msg) },
     "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
