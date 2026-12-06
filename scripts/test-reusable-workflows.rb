@@ -336,17 +336,33 @@ end
 # registers for `RUN --mount=type=ssh` instructions) on any other
 # credential-taking action passed with zero errors while the runner received the
 # same caller-supplied credential material unscreened, one input name
-# over. Keys are matched case-insensitively (action input names are
-# case-insensitive, exactly like the checkout keys above) and the ban is
-# on presence, not interpolation, matching the checkout gate: no shared
-# template needs to set any action token (every action's default sourcing
-# / the job's own secrets wiring suffices), and a hardcoded token is as
-# much runner credential material as an interpolated one. Static
-# non-credential with: wiring stays legitimate -- a bare `username:` (no
-# secret beside it), checkout's own `persist-credentials:` (a different
-# key, matched exactly, not a substring) and cache `key:`/`restore-keys:`
-# are not credential material. actions/checkout steps are exempt here
-# only because their own dedicated block below already bans
+# over. The cloud/ signing spellings were still not exhausted: the same
+# template spelling `credentials_json:` (underscore -- the exact input
+# name google-github-actions/auth documents, one input name over from
+# the already-gated `credentials:`) delivers the service-account JSON
+# the action writes to its credentials file, `creds:` on azure/login
+# (the umbrella credential JSON that alternative -- the same action
+# also takes the already-gated `client-secret:`, one input name over)
+# and `gpg-private-key:`/`gpg-passphrase:`/`server-password:` on
+# actions/setup-java (private GPG key material the action imports into
+# the keyring to sign artifacts, its passphrase, and the Maven server
+# password written into settings.xml, one input name over from the
+# already-gated `ssh-private-key:`/`password:` material on the auth
+# actions) passed with zero errors while the runner received the same
+# caller-supplied credential material unscreened. Keys are matched
+# case-insensitively (action input names are case-insensitive, exactly
+# like the checkout keys above) and the ban is on presence, not
+# interpolation, matching the checkout gate: no shared template needs
+# to set any action token (every action's default sourcing / the job's
+# own secrets wiring suffices), and a hardcoded token is as much runner
+# credential material as an interpolated one. Static non-credential
+# with: wiring stays legitimate -- a bare `username:` or
+# `server-username:` (no secret beside it), setup-java's
+# `gpg-private-key-name:` (the keyring entry name, not material),
+# checkout's own `persist-credentials:` (a different key, matched
+# exactly, not a substring) and cache `key:`/`restore-keys:` are not
+# credential material. actions/checkout steps are exempt here only
+# because their own dedicated block below already bans
 # token:/ssh-key: with checkout-specific messages (and gains
 # ssh-known-hosts:/github-server-url: in this same change).
 CREDENTIAL_MATERIAL_WITH_KEYS = %w[
@@ -354,6 +370,7 @@ CREDENTIAL_MATERIAL_WITH_KEYS = %w[
   credentials access-token api-key client-secret
   aws-access-key-id aws-secret-access-key aws-session-token
   ssh-private-key private-key secrets secret-envs ssh
+  credentials_json creds gpg-private-key gpg-passphrase server-password
 ].freeze
 
 def credential_with_errors(label, step, context)
@@ -826,7 +843,8 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         # ssh-known-hosts:/password:/credentials:/access-token:/api-key:/
         # client-secret:/aws-access-key-id:/aws-secret-access-key:/
         # aws-session-token:/ssh-private-key:/private-key:/secrets:/
-        # secret-envs:/ssh:)
+        # secret-envs:/ssh:/credentials_json:/creds:/gpg-private-key:/
+        # gpg-passphrase:/server-password:)
         # input forwards caller-supplied credential material to the callee
         # (which declares it as an input and may write it to the runner --
         # .npmrc, git config, docker client config -- before any validating
@@ -1692,7 +1710,8 @@ end
 [
   ["github-script-static-script-ok", "actions/github-script@0057852bfaa89a56745cba8c7296529d2fc39830", { "script" => "const issues = await github.rest.issues.listForRepo({ owner: context.repo.owner, repo: context.repo.repo });\nconsole.log(issues.data.length);\n" }],
   ["non-github-script-script-key-out-of-scope", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", { "script" => "${{ inputs.script }}" }],
-  ["docker-login-username-only-ok", "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "registry" => "ghcr.io", "username" => "ci" }]
+  ["docker-login-username-only-ok", "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "registry" => "ghcr.io", "username" => "ci" }],
+  ["setup-java-server-username-only-ok", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", { "server-username" => "ci", "gpg-private-key-name" => "ci-signing-key" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -3578,6 +3597,90 @@ assert_true(
     "must not specify credential-material with: aws-secret-access-key:"
   ],
   [
+    "setup-java-gpg-private-key-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Java", "uses" => "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "gpg-private-key" => "${{ inputs.gpg-key }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: gpg-private-key:"
+  ],
+  [
+    "setup-java-gpg-passphrase-literal",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Java", "uses" => "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "gpg-passphrase" => "hardcoded-passphrase" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: gpg-passphrase:"
+  ],
+  [
+    "setup-java-server-password-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Java", "uses" => "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "server-username" => "ci", "server-password" => "${{ inputs.maven-pw }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: server-password:"
+  ],
+  [
+    "google-auth-credentials-json-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Authenticate to GCP", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "credentials_json" => "${{ inputs.gcp-credentials }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: credentials_json:"
+  ],
+  [
+    "azure-login-creds-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Azure login", "uses" => "azure/login@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "creds" => "${{ inputs.azure-creds }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: creds:"
+  ],
+  [
+    "setup-java-gpg-private-key-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Java", "uses" => "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "GPG-PRIVATE-KEY" => "${{ matrix.gpg-key }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: gpg-private-key:"
+  ],
+  [
+    "job-with-credential-credentials-json",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "credentials_json" => "${{ inputs.gcp-credentials }}" } }
+      }
+    ),
+    "must not specify credential-material with: credentials_json:"
+  ],
+  [
+    "job-with-credential-gpg-private-key",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "gpg-private-key" => "${{ inputs.gpg-key }}" } }
+      }
+    ),
+    "must not specify credential-material with: gpg-private-key:"
+  ],
+  [
     "step-args-static-override",
     valid_template_fixture.merge(
       "jobs" => {
@@ -4667,6 +4770,33 @@ assert_true(
       )
     ),
     "must not specify credential-material with: ssh-private-key:"
+  ],
+  [
+    "composite-google-auth-credentials-json-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Authenticate to GCP", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "credentials_json" => "${{ inputs.gcp-credentials }}" } }]
+      )
+    ),
+    "must not specify credential-material with: credentials_json:"
+  ],
+  [
+    "composite-setup-java-gpg-private-key-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Setup Java", "uses" => "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "gpg-private-key" => "${{ inputs.gpg-key }}" } }]
+      )
+    ),
+    "must not specify credential-material with: gpg-private-key:"
+  ],
+  [
+    "composite-azure-login-creds-literal",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Azure login", "uses" => "azure/login@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "creds" => "{\"clientId\":\"x\",\"clientSecret\":\"y\"}" } }]
+      )
+    ),
+    "must not specify credential-material with: creds:"
   ],
   [
     "composite-step-args-static-override",
