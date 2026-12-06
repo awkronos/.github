@@ -142,6 +142,20 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       if job_env.is_a?(Hash) && job_env.values.any? { |v| v.to_s.include?("${{") }
         errors << "#{label}: job #{job_id} env must not interpolate unvalidated ${{ }} expressions before checkout/setup steps"
       end
+      # Job-level container:/services: run an image entrypoint with the job's
+      # token and no chance for a validating run: script to screen it. Image
+      # refs carry no 40-hex SHA pin (mutable tags allowed), so a template
+      # specifying container: {image: evil/image:latest} — or wiring the image
+      # straight from caller input — passed this audit silently and executed
+      # unpinned remote code exactly like an unpinned action. No real reusable
+      # workflow uses either field (self-hosted macOS pool runs natively), so
+      # both are forbidden outright, in any form.
+      if job.key?("container")
+        errors << "#{label}: job #{job_id} must not specify container: (unpinned image execution bypasses the SHA pin audit)"
+      end
+      if job.key?("services")
+        errors << "#{label}: job #{job_id} must not specify services: (unpinned image execution bypasses the SHA pin audit)"
+      end
       steps = job["steps"].to_a
       steps.each do |step|
         if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
@@ -459,6 +473,50 @@ assert_true(
       }
     ),
     "env must not interpolate unvalidated ${{ }} expressions on an action (uses:) step"
+  ],
+  [
+    "job-container-literal-image",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "container" => { "image" => "evil/image:latest" }
+        )
+      }
+    ),
+    "must not specify container:"
+  ],
+  [
+    "job-container-expression-image",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "container" => { "image" => "${{ inputs.image }}" }
+        )
+      }
+    ),
+    "must not specify container:"
+  ],
+  [
+    "job-container-string-form",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "container" => "${{ inputs.container }}"
+        )
+      }
+    ),
+    "must not specify container:"
+  ],
+  [
+    "job-services-literal-image",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "services" => { "db" => { "image" => "evil/db:latest" } }
+        )
+      }
+    ),
+    "must not specify services:"
   ],
   [
     "step-env-on-uses-matrix-interpolation",
