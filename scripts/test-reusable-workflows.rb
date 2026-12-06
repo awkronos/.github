@@ -180,6 +180,36 @@ def working_directory_interpolation_errors(label, wd_value, allowed_exprs, conte
   ["#{label}: #{context} working-directory must not interpolate unvalidated ${{ }} expressions (caller-controlled working-directory selects the directory that launches the step, before any validating run script can screen it)"]
 end
 
+# `timeout-minutes:` is evaluated by the runner before a job/step starts
+# (and holds the runner slot for its whole lifetime), exactly like the
+# shell:/working-directory:/runs-on: fields already gated above -- yet it
+# had no gate at all, so a template spelling `timeout-minutes: 35790`
+# (GitHub's ~25-day maximum), `timeout-minutes: ${{ inputs.timeout }}`,
+# `${{ matrix.timeout }}` or an arithmetic expression on the sanctioned
+# input (`${{ inputs.timeout-minutes * 1000 }}`) passed this audit with
+# zero errors while a hung step then occupied a shared self-hosted runner
+# slot indefinitely, starving the pool every shared reusable draws from.
+# The field is therefore held to the same shape as the other pre-execution
+# selections: a static integer within the estate's existing 1..60 bound
+# (the per-workflow contracts already pin every shared timeout default to
+# 1..60), or the one sanctioned expression wiring every shared reusable
+# uses -- `${{ inputs.timeout-minutes }}`, whose input default those
+# contracts pin. Value identity, not a substring check, is used because
+# GitHub coerces quoted numbers and evaluates bare/arithmetic expressions;
+# strings ("15"), floats, zero/negative and >60 values are all rejected.
+SANCTIONED_TIMEOUT_EXPR = "${{ inputs.timeout-minutes }}".freeze
+MAX_TIMEOUT_MINUTES = 60
+
+def timeout_minutes_errors(label, node, context)
+  return [] unless node.is_a?(Hash) && node.key?("timeout-minutes")
+
+  value = node["timeout-minutes"]
+  return [] if value.is_a?(Integer) && value >= 1 && value <= MAX_TIMEOUT_MINUTES
+  return [] if value == SANCTIONED_TIMEOUT_EXPR
+
+  ["#{label}: #{context} timeout-minutes must be an integer in 1..60 or the sanctioned ${{ inputs.timeout-minutes }} expression, got #{value.inspect} (unbounded or expression-selected timeouts occupy a shared self-hosted runner indefinitely, before any validating run script can screen it)"]
+end
+
 def collect_strings(node, out = [])
   case node
   when String
@@ -531,6 +561,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       if job.key?("continue-on-error") && job["continue-on-error"] != false
         errors << "#{label}: job #{job_id} continue-on-error must be false (failure masking reports green on red)"
       end
+      errors.concat(timeout_minutes_errors(label, job, "job #{job_id}"))
       # Job-level `environment:` selects the environment whose secrets the
       # job receives and whose protection rules gate it. An
       # expression-selected environment (`environment: ${{ inputs.environment }}`,
@@ -571,6 +602,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         if step.key?("continue-on-error") && step["continue-on-error"] != false
           errors << "#{label}: step #{step["name"].inspect} continue-on-error must be false (failure masking reports green on red)"
         end
+        errors.concat(timeout_minutes_errors(label, step, "step #{step["name"].inspect}"))
         if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
           errors << "#{label}: step #{step["name"].inspect} must pin uses to 40-hex SHA, got #{step["uses"].inspect}"
         end
@@ -670,6 +702,7 @@ def audit_composite_action_doc(label, data)
     if step.key?("continue-on-error") && step["continue-on-error"] != false
       errors << "#{label}: step #{step["name"].inspect} continue-on-error must be false (failure masking reports green on red)"
     end
+    errors.concat(timeout_minutes_errors(label, step, "step #{step["name"].inspect}"))
     if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
       errors << "#{label}: step #{step["name"].inspect} must pin action to 40-hex SHA, got #{step["uses"].inspect}"
     end
@@ -785,6 +818,37 @@ assert_true(
     require_workflow_call: false
   ).empty?,
   "explicit continue-on-error: false must pass audit_workflow_or_template_doc"
+)
+
+# Bounded static timeouts and the sanctioned inputs.timeout-minutes wiring
+# (whose default the per-workflow contracts pin to 1..60) are legitimate and
+# must pass; only unbounded or other expression-selected timeouts are banned.
+assert_true(
+  audit_workflow_or_template_doc(
+    "static-timeout-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "timeout-minutes" => 15,
+          "steps" => [{ "name" => "Check", "timeout-minutes" => 5, "run" => "true" }]
+        )
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "static timeout-minutes within 1..60 must pass audit_workflow_or_template_doc"
+)
+assert_true(
+  audit_workflow_or_template_doc(
+    "sanctioned-timeout-expression-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("timeout-minutes" => "${{ inputs.timeout-minutes }}")
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "sanctioned ${{ inputs.timeout-minutes }} timeout must pass audit_workflow_or_template_doc"
 )
 
 # Step-level if: gating optional cache/lint steps on inputs is legitimate
@@ -1701,6 +1765,91 @@ assert_true(
       }
     ),
     "continue-on-error must be false"
+  ],
+  [
+    "job-timeout-minutes-huge",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("timeout-minutes" => 35790)
+      }
+    ),
+    "timeout-minutes must be an integer in 1..60 or the sanctioned ${{ inputs.timeout-minutes }} expression"
+  ],
+  [
+    "job-timeout-minutes-zero",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("timeout-minutes" => 0)
+      }
+    ),
+    "timeout-minutes must be an integer in 1..60 or the sanctioned ${{ inputs.timeout-minutes }} expression"
+  ],
+  [
+    "job-timeout-minutes-string",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("timeout-minutes" => "15")
+      }
+    ),
+    "timeout-minutes must be an integer in 1..60 or the sanctioned ${{ inputs.timeout-minutes }} expression"
+  ],
+  [
+    "job-timeout-minutes-float",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("timeout-minutes" => 15.5)
+      }
+    ),
+    "timeout-minutes must be an integer in 1..60 or the sanctioned ${{ inputs.timeout-minutes }} expression"
+  ],
+  [
+    "job-timeout-minutes-other-input",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("timeout-minutes" => "${{ inputs.timeout }}")
+      }
+    ),
+    "timeout-minutes must be an integer in 1..60 or the sanctioned ${{ inputs.timeout-minutes }} expression"
+  ],
+  [
+    "job-timeout-minutes-matrix",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("timeout-minutes" => "${{ matrix.timeout }}")
+      }
+    ),
+    "timeout-minutes must be an integer in 1..60 or the sanctioned ${{ inputs.timeout-minutes }} expression"
+  ],
+  [
+    "job-timeout-minutes-arithmetic_expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("timeout-minutes" => "${{ inputs.timeout-minutes * 1000 }}")
+      }
+    ),
+    "timeout-minutes must be an integer in 1..60 or the sanctioned ${{ inputs.timeout-minutes }} expression"
+  ],
+  [
+    "step-timeout-minutes-huge",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Bad", "timeout-minutes" => 999, "run" => "true" }]
+        )
+      }
+    ),
+    "timeout-minutes must be an integer in 1..60 or the sanctioned ${{ inputs.timeout-minutes }} expression"
+  ],
+  [
+    "step-timeout-minutes-other-input",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Bad", "timeout-minutes" => "${{ inputs.step-timeout }}", "run" => "true" }]
+        )
+      }
+    ),
+    "timeout-minutes must be an integer in 1..60 or the sanctioned ${{ inputs.timeout-minutes }} expression"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -2179,6 +2328,17 @@ assert_true(
   audit_composite_action_doc("valid-composite.yml", valid_composite_fixture).empty?,
   "valid composite fixture must pass audit_composite_action_doc"
 )
+assert_true(
+  audit_composite_action_doc(
+    "valid-composite-timeout.yml",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Run", "shell" => "bash", "timeout-minutes" => 15, "run" => "true" }]
+      )
+    )
+  ).empty?,
+  "composite step with static timeout-minutes within 1..60 must pass audit_composite_action_doc"
+)
 
 [
   [
@@ -2333,6 +2493,24 @@ assert_true(
       )
     ),
     "continue-on-error must be false"
+  ],
+  [
+    "composite-step-timeout-minutes-huge",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Bad", "timeout-minutes" => 999, "shell" => "bash", "run" => "true" }]
+      )
+    ),
+    "timeout-minutes must be an integer in 1..60 or the sanctioned ${{ inputs.timeout-minutes }} expression"
+  ],
+  [
+    "composite-step-timeout-minutes-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Bad", "timeout-minutes" => "${{ inputs.timeout }}", "shell" => "bash", "run" => "true" }]
+      )
+    ),
+    "timeout-minutes must be an integer in 1..60 or the sanctioned ${{ inputs.timeout-minutes }} expression"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
