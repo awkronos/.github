@@ -273,6 +273,47 @@ def credential_with_errors(label, step, context)
   end
 end
 
+# actions/github-script executes its `script:` input as JavaScript with the
+# full toolkit context (GitHub API client, token) -- a code-bearing input,
+# unlike every other with: input above, which is data the action interprets.
+# ${{ }} interpolation in `script:` is therefore not data wiring but
+# caller-selected code: the runner expands the expression into the source
+# text before the action process starts, with no chance for a validating
+# run: script to screen it, so `script: ${{ inputs.script }}`,
+# `script: "await github.rest...title: '${{ inputs.title }}'"` (partial
+# interpolation inside otherwise static JS) or
+# `script: ${{ format(...) }}` delivers caller/matrix/event-controlled
+# JavaScript to the shared self-hosted runner and executes it -- the same
+# pre-action hole already banned for step env on uses: steps and for
+# destination/credential with: inputs, except the payload here is code, not
+# a path or a token. The whole-key interpolation, partial-interpolation,
+# format-wrapped and multiline block-scalar shapes all reach the same
+# executed source, so any ${{ }} inside the value is banned; only a fully
+# static script (authored in the template, executed verbatim) stays
+# legitimate. Keys are matched case-insensitively (action input names are
+# case-insensitive, exactly like the destination/credential keys above,
+# and GitHub resolves owner/repo case-insensitively too, so
+# Actions/GitHub-Script@<sha> is detected as well); a case-variant `With:`
+# step key needs no separate rule because the structural case-variant gate
+# already rejects it. Bare expressions without ${{ }} delimiters are not
+# evaluated in with: values (unlike if:), so a substring check on the
+# parsed value is sound here. At job level the same key is code-bearing
+# wherever it lands -- a reusable-call with: script: input forwards
+# caller-selected code to the callee (whose own audit may live in another
+# repo), so it is held to the same ban one level up, mirroring the
+# job-level destination gate. Non-github-script script:-named inputs are
+# out of scope: no other pinned action executes its input as code.
+def script_code_input_errors(label, with_node, context)
+  return [] unless with_node.is_a?(Hash)
+
+  with_node.filter_map do |key, value|
+    next unless key.to_s.downcase == "script"
+    next unless collect_strings(value).any? { |s| s.include?("${{") }
+
+    "#{label}: #{context} with: script must not interpolate unvalidated ${{ }} expressions (caller expression expands into JavaScript executed by actions/github-script before any validating run script can screen it)"
+  end
+end
+
 # `timeout-minutes:` is evaluated by the runner before a job/step starts
 # (and holds the runner slot for its whole lifetime), exactly like the
 # shell:/working-directory:/runs-on: fields already gated above -- yet it
@@ -685,6 +726,9 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
           errors << "#{label}: job #{job_id} must pin uses to 40-hex SHA, got #{job_uses.inspect}"
         end
         errors.concat(action_with_destination_errors(label, job["with"], "job #{job_id}"))
+        # Same code-bearing-input hole one level up: a reusable-call
+        # with: script: input forwards caller-selected code to the callee.
+        errors.concat(script_code_input_errors(label, job["with"], "job #{job_id}"))
       end
       job_env = job["env"]
       if job_env.is_a?(Hash) && job_env.values.any? { |v| v.to_s.include?("${{") }
@@ -823,6 +867,12 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
           unless step["uses"].to_s.downcase.start_with?("actions/checkout@")
             errors.concat(credential_with_errors(label, step, "step #{step["name"].inspect}"))
           end
+          # Code-bearing with: script: on actions/github-script: the
+          # interpolated value is expanded into the JavaScript the action
+          # executes, before any validating run script can screen it.
+          if step["uses"].to_s.downcase.start_with?("actions/github-script@")
+            errors.concat(script_code_input_errors(label, step["with"], "step #{step["name"].inspect}"))
+          end
         end
         # GitHub resolves owner/repo case-insensitively, so detect checkout
         # case-insensitively or Actions/Checkout@<sha> bypasses this gate.
@@ -949,6 +999,12 @@ def audit_composite_action_doc(label, data)
       # exempt: their dedicated block below covers them).
       unless step["uses"].to_s.downcase.start_with?("actions/checkout@")
         errors.concat(credential_with_errors(label, step, "step #{step["name"].inspect}"))
+      end
+      # Same code-bearing-input hole as in workflows: interpolation in the
+      # script: input of a github-script step inside a composite expands
+      # into the JavaScript the action executes.
+      if step["uses"].to_s.downcase.start_with?("actions/github-script@")
+        errors.concat(script_code_input_errors(label, step["with"], "step #{step["name"].inspect}"))
       end
     end
     if step["uses"].to_s.downcase.start_with?("actions/checkout@") && step.dig("with", "persist-credentials") != false
@@ -1463,6 +1519,31 @@ end
       require_workflow_call: false
     ).empty?,
     "sanctioned job with: wiring #{case_name} must pass audit_workflow_or_template_doc"
+  )
+end
+
+# A static github-script script: (multiline JS with no ${{ }} interpolation)
+# is legitimate and must pass: the code is authored in the template itself
+# and executed verbatim. A `script:`-named input on a non-github-script
+# action is likewise out of scope and must not be flagged by the
+# code-bearing-input gate.
+[
+  ["github-script-static-script-ok", "actions/github-script@0057852bfaa89a56745cba8c7296529d2fc39830", { "script" => "const issues = await github.rest.issues.listForRepo({ owner: context.repo.owner, repo: context.repo.repo });\nconsole.log(issues.data.length);\n" }],
+  ["non-github-script-script-key-out-of-scope", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", { "script" => "${{ inputs.script }}" }]
+].each do |case_name, action_uses, with_inputs|
+  assert_true(
+    audit_workflow_or_template_doc(
+      case_name,
+      valid_template_fixture.merge(
+        "jobs" => {
+          "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+            "steps" => [{ "name" => "Script", "uses" => action_uses, "with" => with_inputs }]
+          )
+        }
+      ),
+      require_workflow_call: false
+    ).empty?,
+    "static github-script script #{case_name} must pass audit_workflow_or_template_doc"
   )
 end
 
@@ -2748,6 +2829,92 @@ assert_true(
       }
     ),
     "must not specify credential-material with: token:"
+  ],
+  [
+    "github-script-script-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Script", "uses" => "actions/github-script@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "script" => "${{ inputs.script }}" } }]
+        )
+      }
+    ),
+    "with: script must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "github-script-script-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Script", "uses" => "actions/github-script@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "script" => "${{ matrix.script }}" } }]
+        )
+      }
+    ),
+    "with: script must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "github-script-script-partial-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Script", "uses" => "actions/github-script@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "script" => "await github.rest.issues.create({ owner: context.repo.owner, repo: context.repo.repo, title: '${{ inputs.issue-title }}' });" } }]
+        )
+      }
+    ),
+    "with: script must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "github-script-script-format-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Script", "uses" => "actions/github-script@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "script" => "${{ format('console.log(\"{0}\")', inputs.cmd) }}" } }]
+        )
+      }
+    ),
+    "with: script must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "github-script-script-block-scalar-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Script", "uses" => "actions/github-script@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "script" => "console.log('start');\nconsole.log('${{ github.event.issue.title }}');\n" } }]
+        )
+      }
+    ),
+    "with: script must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "github-script-script-key-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Script", "uses" => "actions/github-script@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "Script" => "${{ inputs.script }}" } }]
+        )
+      }
+    ),
+    "with: script must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "github-script-uses-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Script", "uses" => "Actions/GitHub-Script@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "SCRIPT" => "${{ inputs.script }}" } }]
+        )
+      }
+    ),
+    "with: script must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-script-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "script" => "${{ inputs.script }}" } }
+      }
+    ),
+    "with: script must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -3392,6 +3559,17 @@ assert_true(
   ).empty?,
   "composite step with sanctioned ${{ runner.temp }} action with: destination must pass audit_composite_action_doc"
 )
+assert_true(
+  audit_composite_action_doc(
+    "valid-composite-github-script-static.yml",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Script", "uses" => "actions/github-script@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "script" => "console.log('static composite script');\n" } }]
+      )
+    )
+  ).empty?,
+  "composite step with a static github-script script: must pass audit_composite_action_doc"
+)
 
 [
   [
@@ -3645,6 +3823,33 @@ assert_true(
       )
     ),
     "must not specify credential-material with: token:"
+  ],
+  [
+    "composite-github-script-script-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Script", "uses" => "actions/github-script@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "script" => "${{ inputs.script }}" } }]
+      )
+    ),
+    "with: script must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-github-script-script-partial-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Script", "uses" => "actions/github-script@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "script" => "console.log('${{ inputs.msg }}');" } }]
+      )
+    ),
+    "with: script must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-github-script-script-key-case-variant",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Script", "uses" => "Actions/GitHub-Script@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "SCRIPT" => "${{ inputs.script }}" } }]
+      )
+    ),
+    "with: script must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
