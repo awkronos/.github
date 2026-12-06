@@ -1418,7 +1418,54 @@ end
 # seventeen is credential material itself (see the credential-list
 # note below, which keeps them out of that presence ban), so the
 # weaker sanctioned set -- not the presence ban -- is the hold.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout sparse-checkout sparse-checkout-cone-mode prefix suffix latest results_format publish_results filter fetch-tags set-safe-directory show-progress ssh-strict ssh-user server store-dir external-repository-queries gist-id skip-token-revoke logout environment token-format architecture check-latest distribution dotnet-quality allow-prereleases lts allow-alpha dotnet-channel workloads python-arch freethreaded download-from-astral-mirror manifest-file venv-path checksum require-checksums java-package mvn-toolchain-vendor verify-signature verify-signature-public-key server-password-env-var server-username-env-var gpg-passphrase-env-var].freeze
+# The API-host / download-server / check-muting / SARIF-attestation /
+# bake / BuildKit-config spellings are the same unscreened holes one
+# input name over from already-gated neighbours on other actions:
+# actions/github-script's `base-url:` names the GitHub REST API base
+# URL the action connects to -- the exact twin of the already-gated
+# `github-api-url:` on create-github-app-token and the checkout
+# `github-server-url:` ban (caller-selected API host redirects the
+# script's token-authenticated calls); astral-sh/setup-uv's
+# deprecated `server-url:` names the server the uv binary downloads
+# from -- the twin of the already-gated `mirror:`/
+# `download-from-astral-mirror:` on the same action;
+# github/codeql-action/analyze's `skip-queries:` builds the database
+# but runs no queries, so no results are ever produced -- the
+# which-checks-run false-green family already gated for scanner
+# `scanners:`/`queries:` and Lean `build:`/`test:`, one input name
+# over -- and its `post-processed-sarif-path:` names the SARIF
+# output path, the destination twin of the already-gated
+# `sarif_file:`/`checkout_path:`; actions/attest's `subject-path:`/
+# `predicate-path:` name the attested and predicate files read,
+# `predicate:` the inline predicate JSON published in the
+# attestation, `predicate-type:` the attestation type minted and
+# `push-to-registry:` whether it is published to the registry --
+# caller-selected attested file, attestation content/type and
+# delivery, one action over from the already-gated
+# `subject-name:`/`subject-digest:` pair; docker/bake-action's
+# `workdir:` is the spaceless twin of the already-gated
+# `working-directory:`; docker/setup-buildx-action's
+# `config-inline:` is the inline BuildKit daemon config -- the
+# unprefixed twin of the already-gated `buildkitd-config-inline:`
+# on the same action, deciding registry mirrors and builder
+# behaviour. All eleven passed this audit with zero errors while
+# the runner sent its API token to a caller-chosen host, downloaded
+# and executed a caller-selected toolchain binary, reported a
+# caller-muted scan green, attested and published caller-selected
+# content, and ran bake/buildx under caller-selected directory/
+# daemon config, all applied before any validating run: script can
+# screen them. All eleven now hold to the sanctioned set (static
+# selections stay legitimate -- a template author pinning
+# `base-url: https://api.github.com` or `skip-queries: false` is a
+# deliberate gate, while a caller expression choosing them is
+# unscreened selection); keys stay matched case-insensitively, the
+# hyphen/underscore twins (base_url, server_url, skip_queries,
+# post_processed_sarif_path, subject_path, predicate_path,
+# predicate_type, push_to_registry, config_inline) derive
+# mechanically (`predicate:`/`workdir:` are spaceless, so they have
+# no separator twin), and the shared function already covers
+# job-level reusable-call with: and composite steps.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout sparse-checkout sparse-checkout-cone-mode prefix suffix latest results_format publish_results filter fetch-tags set-safe-directory show-progress ssh-strict ssh-user server store-dir external-repository-queries gist-id skip-token-revoke logout environment token-format architecture check-latest distribution dotnet-quality allow-prereleases lts allow-alpha dotnet-channel workloads python-arch freethreaded download-from-astral-mirror manifest-file venv-path checksum require-checksums java-package mvn-toolchain-vendor verify-signature verify-signature-public-key server-password-env-var server-username-env-var gpg-passphrase-env-var base-url server-url skip-queries post-processed-sarif-path subject-path predicate-path predicate predicate-type push-to-registry workdir config-inline].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -1731,7 +1778,22 @@ CREDENTIAL_MATERIAL_WITH_KEYS_BASE = %w[
   installation-id
   gist-secret
   role-external-id
+  git-token
 ].freeze
+# The create-pull-request git token is the same credential hole one
+# input name over again, on the same peter-evans action as the
+# already-gated `branch-token:`: peter-evans/create-pull-request
+# spells the PAT the action uses for git operations `git-token:`
+# (documented as "The Personal Access Token (PAT) that the action
+# will use for git operations. Defaults to the value of `token`"),
+# so `git-token: ${{ inputs.git-token }}` passed this audit with
+# zero errors while the runner received caller-supplied credential
+# material unscreened -- a personal access token with far wider
+# scope than the job's own github.token, used by the action to push
+# the pull-request branch. It now holds to the same presence ban;
+# keys stay matched case-insensitively, the underscore twin
+# (git_token) derives mechanically, and the shared function already
+# covers job-level reusable-call with: and composite steps.
 # The mirror-token input is the same credential hole one input name
 # over again, on the same two setup actions as the already-gated
 # `mirror:` above: actions/setup-node and actions/setup-python spell
@@ -10351,6 +10413,141 @@ TOOLCHAIN_BINARY_DESTINATION_FIXTURES.each do |case_name, uses, key, twin, stati
     "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
   )
 end
+
+# Self-test the API-host, toolchain-download-server, check-muting,
+# SARIF/attestation, bake and BuildKit-config destination spellings
+# (see the destination-list note above): actions/github-script's
+# `base-url:` names the GitHub REST API base URL the action connects
+# to -- the exact twin of the already-gated `github-api-url:` on
+# create-github-app-token and `github-server-url:` on checkout:
+# `base-url: ${{ inputs.api-url }}` redirects the script's token-
+# authenticated API calls to a caller-chosen host before any
+# validating run: script can screen it. astral-sh/setup-uv's
+# `server-url:` (deprecated, still documented) names the server URL
+# the uv binary downloads from -- the twin of the already-gated
+# `mirror:`/`download-from-astral-mirror:` download hosts on the
+# same action. github/codeql-action/analyze's `skip-queries:`
+# builds the database but runs no queries, so no results are ever
+# produced (the which-checks-run false-green family already gated
+# for scanner `scanners:`/`queries:` and Lean `build:`/`test:`,
+# one input name over), and its `post-processed-sarif-path:` names
+# the SARIF output path -- the destination twin of the already-
+# gated `sarif_file:`/`checkout_path:`. actions/attest's
+# `subject-path:` names the file attested, `predicate-path:` the
+# predicate file read, `predicate:` the inline predicate JSON
+# published in the attestation, `predicate-type:` the attestation
+# type the action mints, and `push-to-registry:` whether the
+# attestation is published to the registry -- caller-selected
+# attested file, attestation content/type and delivery, one
+# action over from the already-gated `subject-name:`/
+# `subject-digest:` pair on the signing actions.
+# docker/bake-action's `workdir:` names the bake execution
+# directory -- the spaceless twin of the already-gated
+# `working-directory:`. docker/setup-buildx-action's
+# `config-inline:` is the inline BuildKit daemon config -- the
+# unprefixed twin of the already-gated `buildkitd-config-inline:`
+# on the same action (daemon config decides registry mirrors and
+# builder behaviour). peter-evans/create-pull-request's
+# `git-token:` is the PAT the action uses for git operations --
+# the credential-material twin of the already-gated `token:`/
+# `branch-token:` on the same action. All twelve passed this audit
+# with zero errors while the runner sent its API token to a
+# caller-chosen host, downloaded and executed a caller-selected
+# toolchain binary, reported a caller-muted scan green, attested
+# and published caller-selected content, ran bake/buildx in a
+# caller-selected directory/config, and pushed with caller-
+# supplied credential material, all unscreened. All twelve now
+# hold to the sanctioned set (destination keys) / presence ban
+# (git-token); keys stay matched case-insensitively, the
+# hyphen/underscore twins derive mechanically
+# (`predicate:`/`workdir:` are spaceless, so they have no
+# separator twin), and the shared functions already cover
+# job-level reusable-call with: and composite steps.
+API_HOST_DESTINATION_FIXTURES = [
+  ["github-script-base-url", "actions/github-script@0057852bfaa89a56745cba8c7296529d2fc39830", "base-url", "base_url", "https://api.github.com"],
+  ["setup-uv-server-url", "astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78", "server-url", "server_url", "https://astral.sh/uv"],
+  ["codeql-analyze-skip-queries", "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "skip-queries", "skip_queries", false],
+  ["codeql-analyze-post-processed-sarif-path", "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "post-processed-sarif-path", "post_processed_sarif_path", "results.sarif"],
+  ["attest-subject-path", "actions/attest@0057852bfaa89a56745cba8c7296529d2fc39830", "subject-path", "subject_path", "dist/app.bin"],
+  ["attest-predicate-path", "actions/attest@0057852bfaa89a56745cba8c7296529d2fc39830", "predicate-path", "predicate_path", "predicate.json"],
+  ["attest-predicate", "actions/attest@0057852bfaa89a56745cba8c7296529d2fc39830", "predicate", nil, "{\"buildType\":\"https://example.com/build\"}"],
+  ["attest-predicate-type", "actions/attest@0057852bfaa89a56745cba8c7296529d2fc39830", "predicate-type", "predicate_type", "https://slsa.dev/provenance/v1"],
+  ["attest-push-to-registry", "actions/attest@0057852bfaa89a56745cba8c7296529d2fc39830", "push-to-registry", "push_to_registry", false],
+  ["bake-workdir", "docker/bake-action@0057852bfaa89a56745cba8c7296529d2fc39830", "workdir", nil, "deploy"],
+  ["setup-buildx-config-inline", "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", "config-inline", "config_inline", "[registry.'docker.io'.mirrors]"]
+].freeze
+API_HOST_DESTINATION_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  step_cases = [["step-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { key => "${{ inputs.value }}" } }, key]]
+  step_cases << ["step-twin-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { twin => "${{ matrix.value }}" } }, twin] if twin
+  step_cases.each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("with: #{expected_key} must not interpolate unvalidated ${{ }} expressions") },
+      "validator self-test #{sub_name} must catch with: #{expected_key} interpolation, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.value }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test job-with-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Step", "uses" => uses, "with" => { key => "${{ inputs.value }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test composite-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  static_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+      "steps" => [{ "name" => "Step", "uses" => uses, "with" => { key => static_value } }]
+    ) }
+  )
+  assert_true(
+    audit_workflow_or_template_doc("static-#{case_name}-ok", static_doc, require_workflow_call: false).empty?,
+    "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
+  )
+end
+# Self-test the create-pull-request `git-token:` credential spelling
+# (see the credential-list note above): the PAT the action uses for
+# git operations, one input name over from the already-gated
+# `token:`/`branch-token:` on the same action. Prove it is flagged
+# at step, job and composite level, in its underscore twin and
+# case variants, static as well as interpolated.
+[
+  ["pr-git-token-expression", { "name" => "Create PR", "uses" => "peter-evans/create-pull-request@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "git-token" => "${{ inputs.git-token }}" } }, "git-token"],
+  ["pr-git-token-static", { "name" => "Create PR", "uses" => "peter-evans/create-pull-request@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "git-token" => "ghp_hardcoded" } }, "git-token"],
+  ["pr-git-token-twin", { "name" => "Create PR", "uses" => "peter-evans/create-pull-request@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "git_token" => "${{ inputs.git-token }}" } }, "git_token"],
+  ["pr-git-token-case-variant", { "name" => "Create PR", "uses" => "peter-evans/create-pull-request@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "GIT-TOKEN" => "${{ inputs.git-token }}" } }, "git-token"]
+].each do |sub_name, step, expected_key|
+  bad_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+  )
+  errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("must not specify credential-material with: #{expected_key}:") },
+    "validator self-test #{sub_name} must catch with: #{expected_key}, got #{errs.inspect}"
+  )
+end
+job_git_token_doc = valid_template_fixture.merge(
+  "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "git-token" => "${{ inputs.git-token }}" } } }
+)
+errs = audit_workflow_or_template_doc("job-with-pr-git-token", job_git_token_doc, require_workflow_call: false)
+assert_true(
+  errs.any? { |e| e.include?("must not specify credential-material with: git-token:") },
+  "validator self-test job-with-pr-git-token must catch with: git-token, got #{errs.inspect}"
+)
+composite_git_token_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Create PR", "uses" => "peter-evans/create-pull-request@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "git-token" => "${{ inputs.git-token }}" } }] } }
+errs = audit_composite_action_doc("composite-pr-git-token", composite_git_token_doc)
+assert_true(
+  errs.any? { |e| e.include?("must not specify credential-material with: git-token:") },
+  "validator self-test composite-pr-git-token must catch with: git-token, got #{errs.inspect}"
+)
 
 # Self-test the YAML 1.1 boolean-synonym raw scan: `persist-credentials: off`
 # (or `no`) is parsed as boolean false by this Ruby audit but handed to the
