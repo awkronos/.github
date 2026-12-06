@@ -71,6 +71,42 @@ def case_variant_errors(label, node, canonical, context)
   end
 end
 
+# Nested `defaults:` mappings (`defaults.run.shell` / `working-directory`)
+# are structural too, but were outside the case-variant check above, so
+# `defaults: {Run: {Shell: ...}}` evaded both the case gate and the shell
+# gate below while GitHub honored the nested keys case-insensitively.
+DEFAULTS_STRUCTURAL_KEYS = %w[run].freeze
+DEFAULTS_RUN_STRUCTURAL_KEYS = %w[shell working-directory].freeze
+
+# Safely extract `defaults.run.shell` without raising when an intermediate
+# level is not a mapping (malformed shapes are rejected by other gates).
+def defaults_run_shell(node)
+  defaults = node.is_a?(Hash) ? node["defaults"] : nil
+  run = defaults.is_a?(Hash) ? defaults["run"] : nil
+  run.is_a?(Hash) ? run["shell"] : nil
+end
+
+def defaults_case_variant_errors(label, node, context)
+  defaults = node.is_a?(Hash) ? node["defaults"] : nil
+  run = defaults.is_a?(Hash) ? defaults["run"] : nil
+  case_variant_errors(label, defaults, DEFAULTS_STRUCTURAL_KEYS, "#{context} defaults") +
+    case_variant_errors(label, run, DEFAULTS_RUN_STRUCTURAL_KEYS, "#{context} defaults.run")
+end
+
+# `shell:` selects the interpreter/command the runner uses to launch a step's
+# `run:` script, and is evaluated before any validating run script can screen
+# it. Caller-controlled shell interpolation (`shell: ${{ inputs.shell }}` or
+# `${{ matrix.shell }}`) therefore chooses the launch command unscreened, the
+# same pre-execution hole already banned for top/job/step env. Static shells
+# (`bash`, `bash -e {0}`) stay legitimate; only ${{ }} interpolation is banned.
+# `working-directory:` is deliberately not banned: existing reusable
+# workflows wire it to inputs/github.workspace by design.
+def shell_interpolation_errors(label, shell_value, context)
+  return [] unless shell_value.to_s.include?("${{")
+
+  ["#{label}: #{context} shell must not interpolate unvalidated ${{ }} expressions (caller-controlled shell selects the interpreter/command that launches the step)"]
+end
+
 def collect_strings(node, out = [])
   case node
   when String
@@ -95,6 +131,8 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
   end
 
   errors.concat(case_variant_errors(label, data, WORKFLOW_STRUCTURAL_KEYS, "workflow"))
+  errors.concat(defaults_case_variant_errors(label, data, "workflow"))
+  errors.concat(shell_interpolation_errors(label, defaults_run_shell(data), "workflow defaults.run"))
 
   if require_workflow_call
     on_cfg = data["on"] || data[true]
@@ -141,6 +179,8 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
   else
     jobs.each do |job_id, job|
       errors.concat(case_variant_errors(label, job, JOB_STRUCTURAL_KEYS, "job #{job_id}"))
+      errors.concat(defaults_case_variant_errors(label, job, "job #{job_id}"))
+      errors.concat(shell_interpolation_errors(label, defaults_run_shell(job), "job #{job_id} defaults.run"))
       if job["permissions"] != { "contents" => "read" }
         errors << "#{label}: job #{job_id} must declare permissions {contents: read}"
       end
@@ -194,6 +234,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       steps = job["steps"].to_a
       steps.each do |step|
         errors.concat(case_variant_errors(label, step, STEP_STRUCTURAL_KEYS, "step #{step["name"].inspect}"))
+        errors.concat(shell_interpolation_errors(label, step["shell"], "step #{step["name"].inspect}"))
         if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
           errors << "#{label}: step #{step["name"].inspect} must pin uses to 40-hex SHA, got #{step["uses"].inspect}"
         end
@@ -255,6 +296,30 @@ def audit_composite_action_doc(label, data)
   end
   errors.concat(case_variant_errors(label, data, COMPOSITE_STRUCTURAL_KEYS, "composite action"))
   errors.concat(case_variant_errors(label, data["runs"], COMPOSITE_RUNS_STRUCTURAL_KEYS, "runs"))
+  # Only composite actions are audited here. A Docker (`runs.using: docker` +
+  # `runs.image:`) or JavaScript (`runs.using: node20` + `runs.main:`) action
+  # executes an unpinned image/entrypoint with the caller's token and no
+  # chance for a validating run: script to screen it -- the same unpinned
+  # image execution already banned at job level via container:/services:.
+  # It previously passed this audit whenever a `steps:` list was present.
+  runs_node = data["runs"]
+  runs_using = runs_node.is_a?(Hash) ? runs_node["using"] : nil
+  unless runs_using == "composite"
+    errors << "#{label}: runs.using must be composite (unpinned image execution bypasses the SHA pin audit), got #{runs_using.inspect}"
+  end
+  if runs_node.is_a?(Hash)
+    if runs_node.key?("image")
+      errors << "#{label}: must not specify runs.image: (unpinned image execution bypasses the SHA pin audit)"
+    end
+    if runs_node.key?("main")
+      errors << "#{label}: must not specify runs.main: (unpinned entrypoint execution bypasses the SHA pin audit)"
+    end
+    %w[args entrypoint pre post].each do |docker_key|
+      if runs_node.key?(docker_key)
+        errors << "#{label}: must not specify runs.#{docker_key}: (unpinned entrypoint execution bypasses the SHA pin audit)"
+      end
+    end
+  end
   if collect_strings(data).any? { |s| s.match?(HOSTED_RUNNER_RE) }
     errors << "#{label}: must not contain hosted-runner references"
   end
@@ -264,6 +329,7 @@ def audit_composite_action_doc(label, data)
   end
   steps.each do |step|
     errors.concat(case_variant_errors(label, step, STEP_STRUCTURAL_KEYS, "step #{step["name"].inspect}"))
+    errors.concat(shell_interpolation_errors(label, step["shell"], "step #{step["name"].inspect}"))
     if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
       errors << "#{label}: step #{step["name"].inspect} must pin action to 40-hex SHA, got #{step["uses"].inspect}"
     end
@@ -443,6 +509,35 @@ assert_true(
     require_workflow_call: false
   ).empty?,
   "checkout with fetch-depth interpolation and no repository/ref override must pass audit_workflow_or_template_doc"
+)
+
+# Static shell selection (bare interpreter and documented `bash -e {0}` form)
+# is legitimate and must pass; only caller-controlled shell interpolation is banned.
+["bash", "bash -e {0}"].each_with_index do |static_shell, idx|
+  assert_true(
+    audit_workflow_or_template_doc(
+      "static-shell-#{idx}",
+      valid_template_fixture.merge(
+        "jobs" => {
+          "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+            "steps" => [{ "name" => "Check", "shell" => static_shell, "run" => "true" }]
+          )
+        }
+      ),
+      require_workflow_call: false
+    ).empty?,
+    "static shell #{static_shell.inspect} must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Static defaults.run.shell is legitimate and must pass.
+assert_true(
+  audit_workflow_or_template_doc(
+    "static-defaults-shell",
+    valid_template_fixture.merge("defaults" => { "run" => { "shell" => "bash" } }),
+    require_workflow_call: false
+  ).empty?,
+  "static defaults.run.shell must pass audit_workflow_or_template_doc"
 )
 
 # Uppercase checkout spelling with persist-credentials: false is compliant.
@@ -790,6 +885,49 @@ assert_true(
     "top-level-env-case-variant",
     valid_template_fixture.merge("Env" => { "FOO" => "${{ inputs.cmd }}" }),
     "must use canonical lowercase"
+  ],
+  [
+    "step-shell-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Bad", "shell" => "${{ inputs.shell }}", "run" => "true" }]
+        )
+      }
+    ),
+    "shell must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "step-shell-interpolation-on-uses",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false }, "shell" => "${{ matrix.shell }}" }]
+        )
+      }
+    ),
+    "shell must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-defaults-shell-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "defaults" => { "run" => { "shell" => "${{ inputs.shell }}" } }
+        )
+      }
+    ),
+    "shell must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "workflow-defaults-shell-interpolation",
+    valid_template_fixture.merge("defaults" => { "run" => { "shell" => "${{ inputs.shell }}" } }),
+    "shell must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "defaults-run-shell-case-variant",
+    valid_template_fixture.merge("defaults" => { "run" => { "Shell" => "${{ inputs.shell }}" } }),
+    "must use canonical lowercase"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -903,6 +1041,42 @@ assert_true(
       )
     ),
     "must use canonical lowercase"
+  ],
+  [
+    "composite-step-shell-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Bad", "shell" => "${{ inputs.shell }}", "run" => "true" }]
+      )
+    ),
+    "shell must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-runs-using-docker",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "using" => "docker", "image" => "evil/image:latest"
+      )
+    ),
+    "runs.using must be composite (unpinned image execution bypasses the SHA pin audit)"
+  ],
+  [
+    "composite-runs-using-node",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "using" => "node20", "main" => "index.js"
+      )
+    ),
+    "runs.using must be composite (unpinned image execution bypasses the SHA pin audit)"
+  ],
+  [
+    "composite-runs-image-key",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "image" => "evil/image:latest"
+      )
+    ),
+    "must not specify runs.image: (unpinned image execution bypasses the SHA pin audit)"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
