@@ -1186,7 +1186,48 @@ end
 # code under the base repo's token and secrets; keys stay
 # matched case-insensitively and the underscore twin
 # (`allow_unsafe_pr_checkout`) derives mechanically.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout].freeze
+# The sparse-checkout, tag-affix and Scorecard-delivery spellings are
+# the same file/image/result selection holes one input name over
+# from already-gated neighbours on three more pinned actions.
+# actions/checkout's `sparse-checkout:` names the paths the action
+# materialises -- a caller-selected list can exclude the
+# verification sources the later run: steps are meant to check (so
+# the job passes vacuously) or restrict the tree to a caller slice,
+# the file-selection analogue of the already-gated `files:`/
+# `skip-files:`/`skip-dirs:` pair -- and its
+# `sparse-checkout-cone-mode:` decides whether that selection is
+# cone-mode or full-path matching, so it selects which of the
+# caller's paths actually materialise. docker/metadata-action's
+# `prefix:`/`suffix:` are the per-tag affix spellings of the
+# already-gated `flavor:` on the same action (`flavor:` sets the
+# prefix/suffix applied to every generated tag; `prefix:`/
+# `suffix:` set them per tag type), so a caller-selected affix
+# retags -- and, with the job's docker credentials, republishes --
+# the image under caller-chosen references one input name over from
+# the already-gated `tags:`/`images:`, and its `latest:` (documented
+# auto/always/never) decides whether a `latest` tag is applied to
+# the generated references at all. ossf/scorecard-action's
+# `results_format:` names the report format the scanner writes
+# (caller selecting a non-SARIF format produces no SARIF for the
+# upload gate to consume -- the exact analogue of the already-gated
+# trivy `format:` and anchore `output-format:`), and its
+# `publish_results:` decides whether the results are published to
+# the OpenSSF dashboard (the result-delivery analogue of the
+# already-gated codeql `upload:`). All seven passed this audit with
+# zero errors while the runner materialised a caller-selected
+# checkout slice, tagged images with caller affixes, and muted or
+# published the Scorecard report unscreened on the shared
+# self-hosted pool. All seven now hold to the same sanctioned set
+# (static selections stay legitimate; a template author pinning
+# `sparse-checkout: src`, `prefix: v` or `results_format: sarif`
+# is a deliberate gate, while a caller expression choosing them is
+# unscreened selection); keys stay matched case-insensitively, the
+# hyphen/underscore twins (sparse_checkout,
+# sparse_checkout_cone_mode, results-format, publish-results)
+# derive mechanically (`prefix:`/`suffix:`/`latest:` are spaceless,
+# so they have no separator twin), and the shared function already
+# covers job-level reusable-call with: and composite steps.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout sparse-checkout sparse-checkout-cone-mode prefix suffix latest results_format publish_results].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -1496,6 +1537,7 @@ CREDENTIAL_MATERIAL_WITH_KEYS_BASE = %w[
   repo_token
   mvn-server-credentials mvn-server-repository-origins
   external-repository-token
+  installation-id
 ].freeze
 # The mirror-token input is the same credential hole one input name
 # over again, on the same two setup actions as the already-gated
@@ -1584,6 +1626,20 @@ CREDENTIAL_MATERIAL_WITH_KEYS_BASE = %w[
 # hyphen/underscore twin (external_repository_token) derives
 # mechanically, and the shared function already covers
 # job-level reusable-call with: and composite steps.
+# The app-installation selection is the same principal-selection
+# hole one input name over from the already-gated `app-id:` on the
+# same action: actions/create-github-app-token spells the
+# installation whose token the action mints `installation-id:` (the
+# exact input name its action.yml documents), so
+# `installation-id: ${{ inputs.installation }}`
+# delivered caller-selected principal material with zero errors
+# while the action minted and wrote an installation token for a
+# caller-chosen installation to the shared runner before any
+# validating run: script could screen the selection. It now holds
+# to the same presence ban; keys stay matched case-insensitively,
+# the underscore twin (installation_id) derives mechanically, and
+# the shared function already covers job-level reusable-call
+# with: and composite steps.
 # Separator twins (see above): every hyphen/underscore variant of a
 # credential key below resolves to the same INPUT_* hand-off, so the
 # twins are included mechanically rather than enumerated one at a time.
@@ -9571,6 +9627,103 @@ assert_true(
   audit_workflow_or_template_doc("checkout-allow-unsafe-pr-checkout-false-ok", static_false_doc, require_workflow_call: false).empty?,
   "validator self-test checkout-allow-unsafe-pr-checkout-false-ok must pass audit_workflow_or_template_doc"
 )
+
+# Self-test the checkout sparse-checkout, metadata prefix/suffix/latest and
+# Scorecard results-format/publish-results destination spellings (see the
+# destination-list note above): `sparse-checkout:` names the paths checkout
+# materialises, `prefix:`/`suffix:`/`latest:` select the tag affixes and
+# latest-tag application on docker/metadata-action, and
+# `results_format:`/`publish_results:` select the Scorecard report format
+# and whether it is published. Prove each spelling is flagged at step, job
+# and composite level, in both separator spellings, and that a static
+# selection stays legitimate.
+SPARSE_METADATA_SCORECARD_DESTINATION_FIXTURES = [
+  ["checkout-sparse-checkout", "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "sparse-checkout", "sparse_checkout", "src"],
+  ["checkout-sparse-checkout-cone-mode", "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "sparse-checkout-cone-mode", "sparse_checkout_cone_mode", false],
+  ["metadata-prefix", "docker/metadata-action@0057852bfaa89a56745cba8c7296529d2fc39830", "prefix", nil, "v"],
+  ["metadata-suffix", "docker/metadata-action@0057852bfaa89a56745cba8c7296529d2fc39830", "suffix", nil, "-alpine"],
+  ["metadata-latest", "docker/metadata-action@0057852bfaa89a56745cba8c7296529d2fc39830", "latest", nil, "auto"],
+  ["scorecard-results-format", "ossf/scorecard-action@0057852bfaa89a56745cba8c7296529d2fc39830", "results_format", "results-format", "sarif"],
+  ["scorecard-publish-results", "ossf/scorecard-action@0057852bfaa89a56745cba8c7296529d2fc39830", "publish_results", "publish-results", true]
+].freeze
+SPARSE_METADATA_SCORECARD_DESTINATION_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  step_cases = [["step-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { "persist-credentials" => false, key => "${{ inputs.destination }}" } }, key]]
+  step_cases << ["step-twin-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { "persist-credentials" => false, twin => "${{ matrix.destination }}" } }, twin] if twin
+  step_cases.each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("with: #{expected_key} must not interpolate unvalidated ${{ }} expressions") },
+      "validator self-test #{sub_name} must catch with: #{expected_key} interpolation, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.destination }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test job-with-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { "persist-credentials" => false, key => "${{ inputs.destination }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test composite-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  static_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+      "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { "persist-credentials" => false, key => static_value } }]
+    ) }
+  )
+  assert_true(
+    audit_workflow_or_template_doc("static-#{case_name}-ok", static_doc, require_workflow_call: false).empty?,
+    "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Self-test the create-github-app-token installation-id credential spelling:
+# `installation-id:` selects the app installation whose token the action
+# mints -- the principal-selection analogue of the already-gated `app-id:`
+# on the same action (see the credential-list note above). Prove it is
+# flagged BY PRESENCE (static and interpolated alike) at step, job and
+# composite level, in both separator spellings and in any case.
+INSTALLATION_ID_CREDENTIAL_FIXTURES = [
+  ["create-github-app-token-installation-id", "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", "installation-id", "installation_id", "123456"]
+].freeze
+INSTALLATION_ID_CREDENTIAL_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  [
+    ["step-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.installation }}" } }, key],
+    ["step-static-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key => static_value } }, key],
+    ["step-twin-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { twin => "${{ matrix.installation }}" } }, twin],
+    ["step-case-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key.upcase => static_value } }, key]
+  ].each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("must not specify credential-material with: #{expected_key}:") },
+      "validator self-test #{sub_name} must catch credential-material with: #{expected_key}, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.installation }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("must not specify credential-material with: #{key}:") },
+    "validator self-test job-with-#{case_name} must catch credential-material with: #{key}, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.installation }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("must not specify credential-material with: #{key}:") },
+    "validator self-test composite-#{case_name} must catch credential-material with: #{key}, got #{errs.inspect}"
+  )
+end
 
 # Self-test the YAML 1.1 boolean-synonym raw scan: `persist-credentials: off`
 # (or `no`) is parsed as boolean false by this Ruby audit but handed to the
