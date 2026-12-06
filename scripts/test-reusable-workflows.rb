@@ -822,9 +822,18 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       # Job-level reusable-workflow calls (job.uses) execute remote code with
       # the caller's token, so they are held to the same 40-hex SHA pin as
       # step-level actions; local ./ calls run in-repo code and need no ref.
-      # Job-level reusable-workflow calls (job.uses) execute remote code with
-      # the caller's token, so they are held to the same 40-hex SHA pin as
-      # step-level actions; local ./ calls run in-repo code and need no ref.
+      # The local exemption is for a static in-repo path only: an
+      # expression-selected local path (`./${{ inputs.wf }}` or
+      # `./.github/workflows/${{ matrix.wf }}.yml`) passed this audit via the
+      # bare start_with?("./") prefix check while the runner resolved the
+      # interpolation to any workflow file in this repo -- e.g. the caller
+      # selecting the release-boundary workflow instead of the CI job --
+      # the same expression-selected execution hole banned for shell:/
+      # needs:/runs-on: above, through the pin gate's own local exception.
+      # A local uses carrying ${{ }} is therefore held to the 40-hex pin
+      # like every other uses (and fails it, since the pin regex cannot
+      # match interpolation); static local paths stay legitimate, as do
+      # 40-hex pinned remote calls.
       # The job's `with:` inputs are likewise evaluated by the runner before
       # the called workflow's first run script can screen them, so they share
       # the step-level destination gate: a destination-shaped input (the
@@ -834,7 +843,8 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       # up, bypassing the destination gate that only inspects step `with:`.
       if job.key?("uses")
         job_uses = job["uses"].to_s
-        unless job_uses.start_with?(LOCAL_USES_PREFIX) || job_uses.match?(PINNED_REUSABLE_RE)
+        local_uses = job_uses.start_with?(LOCAL_USES_PREFIX) && !job_uses.include?("${{")
+        unless local_uses || job_uses.match?(PINNED_REUSABLE_RE)
           errors << "#{label}: job #{job_id} must pin uses to 40-hex SHA, got #{job_uses.inspect}"
         end
         errors.concat(action_with_destination_errors(label, job["with"], "job #{job_id}"))
@@ -3745,6 +3755,24 @@ assert_true(
       }
     ),
     "must use canonical lowercase"
+  ],
+  [
+    "local-job-uses-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "./${{ inputs.wf }}" }
+      }
+    ),
+    "must pin uses to 40-hex SHA"
+  ],
+  [
+    "local-job-uses-interpolated-suffix",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "./.github/workflows/${{ inputs.wf }}.yml" }
+      }
+    ),
+    "must pin uses to 40-hex SHA"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
