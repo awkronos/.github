@@ -918,7 +918,27 @@ end
 # (severity_threshold, fail_on_issues) derive mechanically, and
 # the shared function already covers job-level reusable-call
 # with: and composite steps.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues].freeze
+# The Scorecard results-file spelling is the same file-write
+# destination one action over from the already-gated anchore
+# `output-file:` and trivy `output:` pair: ossf/scorecard-
+# action's `results_file:` names the SARIF report file the
+# scanner writes its findings to, and a caller-selected value
+# (`results_file: ${{ inputs.results-file }}`) directs that
+# write outside the job workspace on the shared self-hosted
+# pool -- e.g. over a sibling job's report or runner-temp
+# file -- before any validating run: script can screen it.
+# It passed this audit with zero errors because the file-
+# output coverage stopped at the two scanner actions already
+# gated and matching is exact, so the `results_file:` name
+# never matched `output-file:`. It now holds to the same
+# sanctioned set (static selections stay legitimate; a
+# template author pinning `results_file: results.sarif` is a
+# deliberate report path, while a caller expression choosing
+# it is unscreened destination selection); keys stay matched
+# case-insensitively, the hyphen twin (`results-file`)
+# derives mechanically, and the shared function already
+# covers job-level reusable-call with: and composite steps.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -1225,6 +1245,7 @@ CREDENTIAL_MATERIAL_WITH_KEYS_BASE = %w[
   app-private-key github_token branch-token
   registry-credentials registry_credentials
   mirror-token
+  repo_token
 ].freeze
 # The mirror-token input is the same credential hole one input name
 # over again, on the same two setup actions as the already-gated
@@ -1242,6 +1263,21 @@ CREDENTIAL_MATERIAL_WITH_KEYS_BASE = %w[
 # underscore twin (mirror_token) derives mechanically, and the
 # shared function already covers job-level reusable-call with: and
 # composite steps.
+# The Scorecard repository token is the same scanner-token
+# hole one action over from the already-gated trivy
+# `github-pat:`/`token-setup-trivy:` pair: ossf/scorecard-
+# action spells its GitHub API token `repo_token:` (the exact
+# input name its action.yml documents -- "Token to use for
+# authentication", defaulting to github.token), so
+# `repo_token: ${{ inputs.repo-token }}` passed this audit
+# with zero errors while the runner received caller-supplied
+# token material unscreened -- a personal access token with
+# far wider scope than the job's own github.token, used by
+# the scanner to query the repository it scores. It now
+# holds to the same presence ban; keys stay matched
+# case-insensitively, the hyphen twin (repo-token) derives
+# mechanically, and the shared function already covers
+# job-level reusable-call with: and composite steps.
 # Separator twins (see above): every hyphen/underscore variant of a
 # credential key below resolves to the same INPUT_* hand-off, so the
 # twins are included mechanically rather than enumerated one at a time.
@@ -1924,7 +1960,7 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         # github-pat:/token-setup-trivy:/registry-password:/
         # app-private-key:/github_token:/branch-token:/
         # registry-credentials:/registry_credentials:/mirror-token:/
-        # permission-* family)
+        # repo_token:/repo-token:/permission-* family)
         # input forwards caller-supplied credential material to the callee
         # (which declares it as an input and may write it to the runner --
         # .npmrc, git config, docker client config -- before any validating
@@ -2907,6 +2943,7 @@ assert_true(
   ["static-trivy-severity-exit-code", "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "severity" => "CRITICAL,HIGH", "exit-code" => "1" }],
   ["static-anchore-severity-cutoff-fail-build", "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "severity-cutoff" => "HIGH", "fail-build" => "true" }],
   ["static-snyk-severity-threshold-fail-on-issues", "snyk/actions@0057852bfaa89a56745cba8c7296529d2fc39830", { "severity-threshold" => "high", "fail-on-issues" => "true" }],
+  ["static-scorecard-results-file", "ossf/scorecard-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "results_file" => "results.sarif" }],
   ["static-trivy-check-selection", "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "scan-type" => "image", "scanners" => "vuln,secret", "vuln-type" => "os,library", "ignore-unfixed" => "false", "format" => "sarif", "limit-severities-for-sarif" => "HIGH,CRITICAL", "skip-setup-trivy" => "false" }],
   ["static-codeql-check-selection", "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "tools" => "linked", "languages" => "javascript-typescript", "queries" => "security-extended", "quality-queries" => "quality", "packs" => "codeql/javascript-queries", "registries" => "ghcr.io", "build-mode" => "autobuild", "analysis-kinds" => "code-scanning", "source-root" => "." }],
   ["static-lean-action-check-selection", "leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee", { "auto-config" => "true", "build" => "true", "test" => "true", "lint" => "true", "mk_all-check" => "true", "leanchecker" => "true", "nanoda" => "true", "axiom-audit" => "true", "build-args" => "MyProject", "test-args" => "--root MyProject", "lint-args" => "--quiet", "leanchecker-args" => "--verbose", "mk_all-args" => "--check", "nanoda-allow-sorry" => "false", "axiom-audit-allow" => "sorryAx", "axiom-audit-root" => "MyProject", "lake-package-directory" => "." }],
@@ -6495,6 +6532,48 @@ assert_true(
     "with: severity-threshold must not interpolate unvalidated ${{ }} expressions"
   ],
   [
+    "scorecard-results-file-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scorecard", "uses" => "ossf/scorecard-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "results_file" => "${{ inputs.results-file }}" } }]
+        )
+      }
+    ),
+    "with: results_file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "scorecard-results-file-hyphen-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scorecard", "uses" => "ossf/scorecard-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "results-file" => "${{ matrix.results-file }}" } }]
+        )
+      }
+    ),
+    "with: results-file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "scorecard-results-file-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scorecard", "uses" => "ossf/scorecard-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "RESULTS_FILE" => "${{ inputs.results-file }}" } }]
+        )
+      }
+    ),
+    "with: results_file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-results-file-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "results_file" => "${{ inputs.results-file }}" } }
+      }
+    ),
+    "with: results_file must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
     "job-with-severity-inputs-interpolation",
     valid_template_fixture.merge(
       "jobs" => {
@@ -7155,6 +7234,59 @@ assert_true(
       }
     ),
     "must not specify credential-material with: registry-credentials:"
+  ],
+  [
+    "scorecard-repo-token-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scorecard", "uses" => "ossf/scorecard-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "repo_token" => "${{ inputs.repo-token }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: repo_token:"
+  ],
+  [
+    "scorecard-repo-token-static",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scorecard", "uses" => "ossf/scorecard-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "repo_token" => "ghp_exampletoken" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: repo_token:"
+  ],
+  [
+    "scorecard-repo-token-hyphen-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scorecard", "uses" => "ossf/scorecard-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "repo-token" => "${{ matrix.repo-token }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: repo-token:"
+  ],
+  [
+    "scorecard-repo-token-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scorecard", "uses" => "ossf/scorecard-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "REPO_TOKEN" => "${{ inputs.repo-token }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: repo_token:"
+  ],
+  [
+    "job-with-repo-token-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "repo_token" => "${{ inputs.repo-token }}" } }
+      }
+    ),
+    "must not specify credential-material with: repo_token:"
   ],
   [
     "ssh-agent-private-key-underscore-twin",
