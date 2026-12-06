@@ -103,6 +103,9 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
           errors << "#{label}: step #{step["name"].inspect} must pin uses to 40-hex SHA, got #{step["uses"].inspect}"
         end
+        if step["uses"].to_s.start_with?("actions/checkout@") && step.dig("with", "persist-credentials") != false
+          errors << "#{label}: step #{step["name"].inspect} actions/checkout must set persist-credentials: false"
+        end
         if step.key?("run") && step["run"].to_s.include?("${{")
           errors << "#{label}: step #{step["name"].inspect} must never interpolate ${{ }} directly inside run: (use env: indirection)"
         end
@@ -110,6 +113,35 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
     end
   end
 
+  errors
+end
+
+# Audit a composite action for 40-hex SHA pinning, zero hosted-runner references, zero inline
+# ${{ }} in run: blocks, and persist-credentials: false on any actions/checkout step (checkout
+# credentials must never persist into the shared self-hosted runner git config).
+def audit_composite_action_doc(label, data)
+  errors = []
+  unless data.is_a?(Hash)
+    return ["#{label}: composite action YAML did not parse as a mapping"]
+  end
+  if collect_strings(data).any? { |s| s.match?(HOSTED_RUNNER_RE) }
+    errors << "#{label}: must not contain hosted-runner references"
+  end
+  steps = data.dig("runs", "steps").to_a
+  if steps.empty?
+    errors << "#{label}: composite action must declare steps"
+  end
+  steps.each do |step|
+    if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
+      errors << "#{label}: step #{step["name"].inspect} must pin action to 40-hex SHA, got #{step["uses"].inspect}"
+    end
+    if step["uses"].to_s.start_with?("actions/checkout@") && step.dig("with", "persist-credentials") != false
+      errors << "#{label}: step #{step["name"].inspect} actions/checkout must set persist-credentials: false"
+    end
+    if step.key?("run") && step["run"].to_s.include?("${{")
+      errors << "#{label}: step #{step["name"].inspect} must pass inputs via env: rather than inline ${{ }} in run:"
+    end
+  end
   errors
 end
 
@@ -134,6 +166,8 @@ valid_template_fixture = YAML.safe_load(<<~YAML, aliases: false)
       steps:
         - name: Checkout
           uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+          with:
+            persist-credentials: false
         - name: Check
           env:
             CMD: "pytest -q"
@@ -208,6 +242,65 @@ assert_true(
   )
 end
 
+# Self-test the composite action validator so its checkout-credential and pin gates stay
+# non-vacuous even though today's hosted-lean-build action never checks out.
+valid_composite_fixture = YAML.safe_load(<<~YAML, aliases: false)
+  name: Composite Fixture
+  description: Synthetic composite action fixture
+  runs:
+    using: composite
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run
+        shell: bash
+        env:
+          CMD: "make"
+        run: bash --noprofile --norc -eo pipefail -c "$CMD"
+YAML
+assert_true(
+  audit_composite_action_doc("valid-composite.yml", valid_composite_fixture).empty?,
+  "valid composite fixture must pass audit_composite_action_doc"
+)
+
+[
+  [
+    "composite-checkout-no-with",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262" }]
+      )
+    ),
+    "persist-credentials: false"
+  ],
+  [
+    "composite-checkout-true",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => true } }]
+      )
+    ),
+    "persist-credentials: false"
+  ],
+  [
+    "composite-unpinned-action",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "BadPin", "uses" => "actions/checkout@v4", "with" => { "persist-credentials" => false } }]
+      )
+    ),
+    "must pin action to 40-hex SHA"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_composite_action_doc(case_name, bad_doc)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "composite validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
 # Ensure no stray push/pull_request workflows exist in .github/workflows/ (public repo + org pool rules).
 all_workflow_files = Dir.glob(File.join(WORKFLOWS_DIR, "*.{yml,yaml}")).map { |p| File.basename(p) }.sort
 assert_true(
@@ -228,32 +321,15 @@ if Dir.exist?(TEMPLATES_DIR)
   end
 end
 
-# Audit composite actions for 40-hex SHA pinning, zero hosted-runner references, and zero inline ${{ }} in run: blocks.
+# Audit composite actions for 40-hex SHA pinning, zero hosted-runner references, zero inline ${{ }} in run: blocks,
+# and persist-credentials: false on any actions/checkout step.
 action_files = Dir.glob(File.join(ACTIONS_DIR, "**/action.{yml,yaml}")).sort
 assert_true(!action_files.empty?, "expected at least hosted-lean-build composite action under .github/actions/")
 action_files.each do |action_path|
   rel_action = action_path.sub("#{ROOT}/", "")
   action_doc = YAML.safe_load(File.read(action_path), aliases: false)
-  assert_true(
-    collect_strings(action_doc).none? { |s| s.match?(HOSTED_RUNNER_RE) },
-    "#{rel_action}: must not contain hosted-runner references"
-  )
-  steps = action_doc.dig("runs", "steps").to_a
-  assert_true(!steps.empty?, "#{rel_action}: composite action must declare steps")
-  steps.each do |step|
-    if step.key?("uses")
-      assert_true(
-        step["uses"].to_s.match?(PINNED_ACTION_RE),
-        "#{rel_action}: step #{step["name"].inspect} must pin action to 40-hex SHA, got #{step["uses"].inspect}"
-      )
-    end
-    if step.key?("run")
-      assert_true(
-        !step["run"].to_s.include?("${{"),
-        "#{rel_action}: step #{step["name"].inspect} must pass inputs via env: rather than inline ${{ }} in run:"
-      )
-    end
-  end
+  errs = audit_composite_action_doc(rel_action, action_doc)
+  assert_true(errs.empty?, errs.join("\n"))
 end
 
 # Helper simulating GitHub Actions concurrency group evaluation on main vs PR refs.
