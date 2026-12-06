@@ -445,7 +445,28 @@ end
 # `credentials_json:` on the same action). All four passed this audit
 # with zero errors while the action minted and wrote credentials for
 # a caller-chosen principal to the shared runner before any
-# validating run: script could screen the selection. Keys are matched
+# validating run: script could screen the selection. The
+# session-privilege and app-principal spellings are the same hole
+# one step further: configure-aws-credentials' `inline-session-
+# policy:` (the caller-selected inline IAM policy document attached
+# to the assumed-role session) and its `managed-policy-arns:` (the
+# caller-selected managed policy ARNs attached to that session)
+# decide how much privilege the minted session credentials carry --
+# caller-selected privilege scope exactly like the already-gated
+# role-to-assume: one input name over on the same action -- while
+# azure/login's `tenant-id:`/`client-id:`/`subscription-id:` select
+# the Azure tenant, app registration and subscription whose
+# credentials the action fetches (caller-selected trust/principal,
+# one input name over from the already-gated creds:/client-secret:
+# on the same action) and actions/create-github-app-token's
+# `app-id:` selects the GitHub App whose installation token the
+# action mints from the app private key (caller-selected principal,
+# one input name over from the already-gated private-key: and
+# github-api-url: on the same action). All six passed this audit
+# with zero errors while the action minted and wrote credentials
+# for a caller-chosen principal, or a caller-chosen privilege
+# attachment on one, to the shared runner before any validating
+# run: script could screen the selection. Keys are matched
 # case-insensitively (action input names are case-insensitive, exactly
 # like the checkout keys above) and the ban is on presence, not
 # interpolation, matching the checkout gate: no shared template needs
@@ -456,7 +477,12 @@ end
 # `server-username:` (no secret beside it), setup-java's
 # `gpg-private-key-name:` (the keyring entry name, not material),
 # configure-aws-credentials' `aws-region:` (a residency label, not a
-# principal), checkout's own `persist-credentials:` (a different key, matched
+# principal), its `role-duration-seconds:`/`mask-aws-account-id:`
+# (session shape, not privilege), azure/login's `environment:`/
+# `allow-no-subscriptions:` (cloud shape, not principal) and
+# create-github-app-token's `owner:`/`skip-token-revoke:` (installation
+# shaping, not principal selection), checkout's own
+# `persist-credentials:` (a different key, matched
 # exactly, not a substring) and cache `key:`/`restore-keys:` are not
 # credential material. actions/checkout steps are exempt here only
 # because their own dedicated block below already bans
@@ -469,6 +495,8 @@ CREDENTIAL_MATERIAL_WITH_KEYS = %w[
   ssh-private-key private-key secrets secret-envs ssh
   credentials_json creds gpg-private-key gpg-passphrase server-password
   role-to-assume audience workload_identity_provider service_account
+  inline-session-policy managed-policy-arns
+  tenant-id client-id subscription-id app-id
 ].freeze
 
 def credential_with_errors(label, step, context)
@@ -974,7 +1002,9 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         # aws-session-token:/ssh-private-key:/private-key:/secrets:/
         # secret-envs:/ssh:/credentials_json:/creds:/gpg-private-key:/
         # gpg-passphrase:/server-password:/role-to-assume:/audience:/
-        # workload_identity_provider:/service_account:)
+        # workload_identity_provider:/service_account:/inline-session-
+        # policy:/managed-policy-arns:/tenant-id:/client-id:/
+        # subscription-id:/app-id:)
         # input forwards caller-supplied credential material to the callee
         # (which declares it as an input and may write it to the runner --
         # .npmrc, git config, docker client config -- before any validating
@@ -1804,7 +1834,10 @@ assert_true(
   ["static-build-push-builder-platforms", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "builder" => "default", "platforms" => "linux/amd64" }],
   ["static-upload-url", "actions/upload-release-asset@0057852bfaa89a56745cba8c7296529d2fc39830", { "upload_url" => "https://api.github.com/repos/awkronos/example/releases/1/assets" }],
   ["nondestination-release-body-draft", "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", { "body" => "${{ inputs.release-notes }}", "draft" => "${{ inputs.draft }}" }],
-  ["static-aws-region", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", { "aws-region" => "us-east-1" }]
+  ["static-aws-region", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", { "aws-region" => "us-east-1" }],
+  ["static-aws-session-wiring", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", { "role-duration-seconds" => "3600", "mask-aws-account-id" => "true" }],
+  ["static-azure-wiring", "azure/login@0057852bfaa89a56745cba8c7296529d2fc39830", { "environment" => "AzureUSGovernment", "allow-no-subscriptions" => "true" }],
+  ["static-app-token-wiring", "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", { "owner" => "awkronos", "skip-token-revoke" => "true" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -4093,6 +4126,92 @@ assert_true(
     "must not specify credential-material with: role-to-assume:"
   ],
   [
+    "azure-tenant-id-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Azure login", "uses" => "azure/login@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "tenant-id" => "${{ inputs.tenant-id }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: tenant-id:"
+  ],
+  [
+    "azure-client-id-static",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Azure login", "uses" => "azure/login@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "client-id" => "11111111-1111-1111-1111-111111111111" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: client-id:"
+  ],
+  [
+    "azure-subscription-id-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Azure login", "uses" => "azure/login@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "subscription-id" => "${{ inputs.subscription-id }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: subscription-id:"
+  ],
+  [
+    "azure-tenant-id-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Azure login", "uses" => "azure/login@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "TENANT-ID" => "${{ matrix.tenant-id }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: tenant-id:"
+  ],
+  [
+    "aws-inline-session-policy-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Configure AWS", "uses" => "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "inline-session-policy" => "${{ inputs.session-policy }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: inline-session-policy:"
+  ],
+  [
+    "aws-managed-policy-arns-static",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Configure AWS", "uses" => "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "managed-policy-arns" => "arn:aws:iam::aws:policy/AdministratorAccess" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: managed-policy-arns:"
+  ],
+  [
+    "github-app-app-id-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "App token", "uses" => "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "app-id" => "${{ inputs.app-id }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: app-id:"
+  ],
+  [
+    "job-with-credential-tenant-id",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "tenant-id" => "${{ inputs.tenant-id }}" } }
+      }
+    ),
+    "must not specify credential-material with: tenant-id:"
+  ],
+  [
     "step-args-static-override",
     valid_template_fixture.merge(
       "jobs" => {
@@ -5391,6 +5510,33 @@ assert_true(
       )
     ),
     "must not specify credential-material with: service_account:"
+  ],
+  [
+    "composite-azure-tenant-id-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Azure login", "uses" => "azure/login@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "tenant-id" => "${{ inputs.tenant-id }}" } }]
+      )
+    ),
+    "must not specify credential-material with: tenant-id:"
+  ],
+  [
+    "composite-aws-managed-policy-arns-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Configure AWS", "uses" => "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "managed-policy-arns" => "${{ inputs.policy-arns }}" } }]
+      )
+    ),
+    "must not specify credential-material with: managed-policy-arns:"
+  ],
+  [
+    "composite-github-app-id-case-variant",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "App token", "uses" => "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "APP-ID" => "${{ inputs.app-id }}" } }]
+      )
+    ),
+    "must not specify credential-material with: app-id:"
   ],
   [
     "composite-step-args-static-override",
