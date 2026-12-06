@@ -183,8 +183,13 @@ end
 # (`yes`/`on`) need no raw rule: Psych reads them as true and the parsed
 # gate already rejects them. Single-letter `n`/`y` are not booleans in
 # Psych and are rejected as strings by the parsed gate, so they are out of
-# scope here. Quoted *values* (`"off"`) parse as strings and are already
-# rejected by the parsed gate, so they are not matched either.
+# scope here. Case-variant spellings of the canonical word itself (`False`,
+# `FALSE`, `fAlSe`) are the same hole one spelling over: Psych also resolves
+# them to boolean false, so they satisfy the parsed gate, while the platform
+# hands checkout the string "False"/"FALSE", which is not "false". The raw
+# scan therefore flags every unquoted false-spelling except the exact
+# canonical `false`. Quoted *values* (`"off"`, `"False"`) parse as strings
+# and are already rejected by the parsed gate, so they are not matched either.
 #
 # The raw scan is AST-based, not a text regex: a regex over the bytes misses
 # the same synonym spelled as a quoted key (`"persist-credentials": off`),
@@ -192,13 +197,17 @@ end
 # (`persist-credentials: !!bool off`), all of which Psych still parses to
 # boolean false. Walking Psych's node tree finds the persist-credentials
 # key in any quoting/flow style and flags its value when the value scalar is
-# unquoted and spells no/off in any case. The old text regex survives only
+# unquoted and spells no/off in any case, or spells false in any
+# non-canonical case. The old text regex survives only
 # as a fallback for raw text Psych cannot parse at all (the parsed gate's
 # safe_load rejects such files first, so this is defence in depth).
 PERSIST_CREDENTIALS_YAML11_FALSE_RE = /persist-credentials\s*:\s*(?:no|off)\b/i.freeze
 
 def yaml11_false_synonym_scalar?(node)
-  node.is_a?(Psych::Nodes::Scalar) && !node.quoted && %w[no off].include?(node.value.to_s.downcase)
+  return false unless node.is_a?(Psych::Nodes::Scalar) && !node.quoted
+
+  value = node.value.to_s
+  %w[no off false].include?(value.downcase) && value != "false"
 end
 
 def persist_credentials_synonym_in_node?(node)
@@ -1664,6 +1673,99 @@ end
   assert_true(
     yaml_boolean_synonym_errors("boolean-quoted-value", "with:\n  persist-credentials: #{quoted_value}\n").empty?,
     "quoted persist-credentials value #{quoted_value} parses as a string and must pass the raw scan (the parsed gate still rejects it)"
+  )
+end
+
+# Self-test the YAML 1.1 synonym scan against case-variant spellings of the
+# canonical word itself. Psych resolves `False`, `FALSE` and `fAlSe` to
+# boolean false exactly as it does `off`/`no` (proven below), so
+# `persist-credentials: False` satisfies `dig("with", "persist-credentials")
+# == false` and passes the parsed audit alone -- while the platform hands
+# checkout the string "False", which is not "false", and credentials persist.
+# Prove each spelling passes the parsed audit alone yet is flagged by the raw
+# scan, that the exact canonical `false` stays clean (asserted above), and
+# that a quoted "False" stays out of the raw scan (it parses as a string, so
+# the parsed gate already rejects it).
+assert_true(
+  YAML.safe_load("k: False\n", aliases: false) == { "k" => false } &&
+    YAML.safe_load("k: FALSE\n", aliases: false) == { "k" => false },
+  "Psych must resolve case-variant False/FALSE to boolean false (the parser behavior the synonym scan defends against)"
+)
+
+%w[False FALSE fAlSe].each do |synonym|
+  raw_bad = <<~YAML
+    name: Template Fixture
+    on: [push]
+    concurrency:
+      group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    permissions:
+      contents: read
+    jobs:
+      verify:
+        permissions:
+          contents: read
+        runs-on: [self-hosted, macOS, ARM64, light, ci-pool]
+        steps:
+          - name: Checkout
+            uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+            with:
+              persist-credentials: #{synonym}
+  YAML
+  parsed = YAML.safe_load(raw_bad, aliases: false)
+  parsed_errs = audit_workflow_or_template_doc("boolean-case-variant-#{synonym}", parsed, require_workflow_call: false)
+  assert_true(
+    parsed_errs.none? { |e| e.include?("persist-credentials") },
+    "boolean case-variant #{synonym.inspect} must pass the parsed audit alone (proves the gap), got #{parsed_errs.inspect}"
+  )
+  raw_errs = yaml_boolean_synonym_errors("boolean-case-variant-#{synonym}", raw_bad)
+  assert_true(
+    raw_errs.any? { |e| e.include?("persist-credentials") },
+    "boolean case-variant #{synonym.inspect} must be flagged by the raw scan, got #{raw_errs.inspect}"
+  )
+end
+assert_true(
+  yaml_boolean_synonym_errors("boolean-quoted-case-variant", "with:\n  persist-credentials: \"False\"\n").empty?,
+  "quoted persist-credentials \"False\" parses as a string and must pass the raw scan (the parsed gate still rejects it)"
+)
+
+# A case-variant `false` spelled as an anchored or tagged value reaches the
+# same hole through a different shape: Psych still parses both to boolean
+# false (so the parsed gate passes them), and the AST walk flags the value
+# node regardless of anchoring or tagging.
+{
+  "anchored-case-variant-false" => "persist-credentials: &cred False",
+  "tagged-case-variant-false" => "persist-credentials: !!bool False"
+}.each do |shape_name, persist_line|
+  raw_bad = <<~YAML
+    name: Template Fixture
+    on: [push]
+    concurrency:
+      group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    permissions:
+      contents: read
+    jobs:
+      verify:
+        permissions:
+          contents: read
+        runs-on: [self-hosted, macOS, ARM64, light, ci-pool]
+        steps:
+          - name: Checkout
+            uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+            with:
+              #{persist_line}
+  YAML
+  parsed = YAML.safe_load(raw_bad, aliases: false)
+  parsed_errs = audit_workflow_or_template_doc("boolean-shape-#{shape_name}", parsed, require_workflow_call: false)
+  assert_true(
+    parsed_errs.none? { |e| e.include?("persist-credentials") },
+    "boolean shape #{shape_name} must pass the parsed audit alone (proves the gap), got #{parsed_errs.inspect}"
+  )
+  raw_errs = yaml_boolean_synonym_errors("boolean-shape-#{shape_name}", raw_bad)
+  assert_true(
+    raw_errs.any? { |e| e.include?("persist-credentials") },
+    "boolean shape #{shape_name} must be flagged by the raw scan, got #{raw_errs.inspect}"
   )
 end
 
