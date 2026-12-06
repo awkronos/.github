@@ -1168,7 +1168,25 @@ end
 # build time but select neither code, files, network nor
 # whether the build executes, so they are not the
 # execution-selection hole this gate closes.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters].freeze
+# actions/checkout's `allow-unsafe-pr-checkout:` is the pwn-request
+# toggle one input name over from the already-gated
+# `persist-credentials:` on the same action: its action.yml
+# documents it as "Required to check out fork pull request code
+# from a workflow triggered by pull_request_target or
+# workflow_run... fetching and executing a fork's code in that
+# trusted context commonly leads to pwn request
+# vulnerabilities." It therefore joins this list so an
+# expression-selected value (`${{ inputs.allow-unsafe }}`,
+# `${{ matrix.x }}`) is held to the sanctioned set at step,
+# job-level reusable-call and composite level exactly like the
+# execution toggles above -- and the checkout-specific block
+# below additionally requires boolean false on checkout steps
+# themselves, so even a static `allow-unsafe-pr-checkout: true`
+# cannot opt the shared self-hosted pool into executing fork
+# code under the base repo's token and secrets; keys stay
+# matched case-insensitively and the underscore twin
+# (`allow_unsafe_pr_checkout`) derives mechanically.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -2530,6 +2548,21 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
             if checkout_keys.include?("github-server-url")
               errors << "#{label}: step #{step["name"].inspect} must not override checkout github-server-url: (caller-selected clone server redirects checkout -- and its token auth -- to a caller-chosen host, bypassing the pinned code-source audit)"
             end
+            # allow-unsafe-pr-checkout: is the pwn-request toggle on this
+            # same action (see the destination-list note): checking out
+            # fork PR code from pull_request_target/workflow_run and then
+            # executing it under the base repo's token/secrets. Every
+            # non-false value -- static true, "true", an
+            # expression, a case-variant key or the underscore twin
+            # (all normalised above) -- opts the shared pool into that
+            # execution, so the key must hold boolean false or be
+            # absent, exactly like the persist-credentials: false gate.
+            checkout_with.each do |key, value|
+              next unless key.to_s.downcase.tr("_", "-") == "allow-unsafe-pr-checkout"
+              next if value == false
+
+              errors << "#{label}: step #{step["name"].inspect} actions/checkout with: allow-unsafe-pr-checkout must be false (checking out fork pull-request code from pull_request_target/workflow_run and executing it in the trusted base-repo context is the pwn-request pattern -- it executes fork code on the shared self-hosted runner under the base repo's token and secrets)"
+            end
           end
         end
         if step.key?("run") && step["run"].to_s.include?("${{")
@@ -2667,6 +2700,17 @@ def audit_composite_action_doc(label, data)
         end
         if checkout_keys.include?("github-server-url")
           errors << "#{label}: step #{step["name"].inspect} must not override checkout github-server-url: (caller-selected clone server redirects checkout -- and its token auth -- to a caller-chosen host, bypassing the pinned code-source audit)"
+        end
+        # Same allow-unsafe-pr-checkout: pwn-request toggle as in
+        # workflows (see the destination-list note): every non-false
+        # value, in any case or separator spelling, must be rejected
+        # so a composite checkout cannot opt the shared pool into
+        # executing fork code under the base repo's token/secrets.
+        checkout_with.each do |key, value|
+          next unless key.to_s.downcase.tr("_", "-") == "allow-unsafe-pr-checkout"
+          next if value == false
+
+          errors << "#{label}: step #{step["name"].inspect} actions/checkout with: allow-unsafe-pr-checkout must be false (checking out fork pull-request code from pull_request_target/workflow_run and executing it in the trusted base-repo context is the pwn-request pattern -- it executes fork code on the shared self-hosted runner under the base repo's token and secrets)"
         end
       end
     end
@@ -9438,6 +9482,76 @@ BUILDEVAL_DESTINATION_FIXTURES.each do |case_name, uses, key, twin, static_value
     "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
   )
 end
+
+# actions/checkout's `allow-unsafe-pr-checkout:` is the pwn-request toggle
+# one input name over from the already-gated `persist-credentials:` on the
+# same action: its action.yml documents it as "Required to check out fork
+# pull request code from a workflow triggered by pull_request_target or
+# workflow_run... fetching and executing a fork's code in that trusted
+# context commonly leads to pwn request vulnerabilities." A static true,
+# an expression (`${{ inputs.allow-unsafe }}`, `${{ matrix.x }}`), a
+# case-variant key or the underscore twin therefore all opt the shared
+# self-hosted pool into executing fork code under the base repo's token
+# and secrets. Prove each shape is caught (expression shapes through the
+# shared destination gate at step, job-level and composite level; every
+# non-false shape through the checkout-specific must-be-false gate), and
+# that an explicit boolean false stays legitimate.
+UNSAFE_PR_CHECKOUT_FIXTURES = [
+  ["checkout-allow-unsafe-pr-checkout", "allow-unsafe-pr-checkout", "allow_unsafe_pr_checkout"],
+  ["checkout-allow-unsafe-pr-checkout-case-variant", "Allow-Unsafe-PR-Checkout", "allow_unsafe_pr_checkout"]
+].freeze
+UNSAFE_PR_CHECKOUT_FIXTURES.each do |case_name, key, twin|
+  [
+    ["step-#{case_name}", { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, key => "${{ inputs.allow-unsafe }}" } }, key],
+    ["step-twin-#{case_name}", { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, twin => "${{ matrix.allow-unsafe }}" } }, twin]
+  ].each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("actions/checkout with: allow-unsafe-pr-checkout must be false") },
+      "validator self-test #{sub_name} must catch allow-unsafe-pr-checkout #{expected_key}, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.destination }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key.downcase} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test job-with-#{case_name} must catch with: #{key.downcase} interpolation, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, key => "${{ inputs.allow-unsafe }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("actions/checkout with: allow-unsafe-pr-checkout must be false") },
+    "validator self-test composite-#{case_name} must catch allow-unsafe-pr-checkout, got #{errs.inspect}"
+  )
+end
+[
+  ["checkout-allow-unsafe-pr-checkout-literal-true", { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "allow-unsafe-pr-checkout" => true } }],
+  ["checkout-allow-unsafe-pr-checkout-string-true", { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "allow-unsafe-pr-checkout" => "true" } }],
+  ["checkout-allow-unsafe-pr-checkout-twin-true", { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "allow_unsafe_pr_checkout" => true } }]
+].each do |sub_name, step|
+  bad_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+  )
+  errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("actions/checkout with: allow-unsafe-pr-checkout must be false") },
+    "validator self-test #{sub_name} must catch non-false allow-unsafe-pr-checkout, got #{errs.inspect}"
+  )
+end
+static_false_doc = valid_template_fixture.merge(
+  "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+    "steps" => [{ "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "allow-unsafe-pr-checkout" => false } }]
+  ) }
+)
+assert_true(
+  audit_workflow_or_template_doc("checkout-allow-unsafe-pr-checkout-false-ok", static_false_doc, require_workflow_call: false).empty?,
+  "validator self-test checkout-allow-unsafe-pr-checkout-false-ok must pass audit_workflow_or_template_doc"
+)
 
 # Self-test the YAML 1.1 boolean-synonym raw scan: `persist-credentials: off`
 # (or `no`) is parsed as boolean false by this Ruby audit but handed to the
