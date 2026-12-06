@@ -269,39 +269,47 @@ def collect_strings(node, out = [])
   out
 end
 
-# YAML 1.1 boolean synonyms are a parser-divergence hole in the
-# persist-credentials gate below. Ruby's Psych parses `no`/`No`/`NO` and
-# `off`/`Off`/`OFF` as boolean false, so `persist-credentials: off` satisfies
-# `dig("with", "persist-credentials") == false` and passes this audit. The
-# GitHub platform does not use YAML 1.1 booleans (the `on:` trigger key --
-# parsed as boolean true by Psych, as the string "on" by the platform --
-# proves the two parsers differ), so it hands checkout the string "off"/"no",
-# which is not "false" and which checkout's boolean handling does not accept
-# as disabling credential persistence -- the parsed gate can therefore no
-# longer prove its own property for these spellings. They are banished at
-# the raw-text level alongside the tab-indentation check. True-side synonyms
-# (`yes`/`on`) need no raw rule: Psych reads them as true and the parsed
-# gate already rejects them. Single-letter `n`/`y` are not booleans in
-# Psych and are rejected as strings by the parsed gate, so they are out of
-# scope here. Case-variant spellings of the canonical word itself (`False`,
-# `FALSE`, `fAlSe`) are the same hole one spelling over: Psych also resolves
-# them to boolean false, so they satisfy the parsed gate, while the platform
-# hands checkout the string "False"/"FALSE", which is not "false". The raw
-# scan therefore flags every unquoted false-spelling except the exact
-# canonical `false`. Quoted *values* (`"off"`, `"False"`) parse as strings
-# and are already rejected by the parsed gate, so they are not matched either.
+# YAML 1.1 boolean synonyms are a parser-divergence hole in every boolean
+# gate below held to explicit `== false`: persist-credentials (checkout
+# credential persistence) and continue-on-error (failure masking, at job,
+# step and composite-step level alike). Ruby's Psych parses `no`/`No`/`NO`
+# and `off`/`Off`/`OFF` as boolean false, so `persist-credentials: off`
+# satisfies `dig("with", "persist-credentials") == false` and
+# `continue-on-error: off` satisfies `continue-on-error == false` -- both
+# pass this audit. The GitHub platform does not use YAML 1.1 booleans (the
+# `on:` trigger key -- parsed as boolean true by Psych, as the string "on"
+# by the platform -- proves the two parsers differ), so it hands the
+# consumer the string "off"/"no", which is not "false": checkout does not
+# accept it as disabling credential persistence, and the runner does not
+# accept it as disabling failure masking -- a failing verification job/step
+# can report success. The parsed gate can therefore no longer prove its own
+# property for these spellings. They are banished at the raw-text level
+# alongside the tab-indentation check. True-side synonyms (`yes`/`on`) need
+# no raw rule: Psych reads them as true and the parsed gate already rejects
+# them. Single-letter `n`/`y` are not booleans in Psych and are rejected as
+# strings by the parsed gate, so they are out of scope here. Case-variant
+# spellings of the canonical word itself (`False`, `FALSE`, `fAlSe`) are
+# the same hole one spelling over: Psych also resolves them to boolean
+# false, so they satisfy both parsed gates, while the platform hands the
+# consumer the string "False"/"FALSE", which is not "false". The raw scan
+# therefore flags every unquoted false-spelling except the exact canonical
+# `false`, for either gated key. Quoted *values* (`"off"`, `"False"`) parse
+# as strings and are already rejected by the parsed gates, so they are not
+# matched either.
 #
 # The raw scan is AST-based, not a text regex: a regex over the bytes misses
 # the same synonym spelled as a quoted key (`"persist-credentials": off`),
 # an anchored value (`persist-credentials: &cred off`) or a tagged value
 # (`persist-credentials: !!bool off`), all of which Psych still parses to
-# boolean false. Walking Psych's node tree finds the persist-credentials
-# key in any quoting/flow style and flags its value when the value scalar is
-# unquoted and spells no/off in any case, or spells false in any
-# non-canonical case. The old text regex survives only
-# as a fallback for raw text Psych cannot parse at all (the parsed gate's
-# safe_load rejects such files first, so this is defence in depth).
+# boolean false. Walking Psych's node tree finds either gated key in any
+# quoting/flow style and flags its value when the value scalar is unquoted
+# and spells no/off in any case, or spells false in any non-canonical case.
+# The old text regexes survive only as a fallback for raw text Psych cannot
+# parse at all (the parsed gate's safe_load rejects such files first, so
+# this is defence in depth).
 PERSIST_CREDENTIALS_YAML11_FALSE_RE = /persist-credentials\s*:\s*(?:no|off)\b/i.freeze
+CONTINUE_ON_ERROR_YAML11_FALSE_RE = /continue-on-error\s*:\s*(?:no|off)\b/i.freeze
+BOOLEAN_FALSE_GATE_KEYS = %w[persist-credentials continue-on-error].freeze
 
 def yaml11_false_synonym_scalar?(node)
   return false unless node.is_a?(Psych::Nodes::Scalar) && !node.quoted
@@ -310,30 +318,46 @@ def yaml11_false_synonym_scalar?(node)
   %w[no off false].include?(value.downcase) && value != "false"
 end
 
-def persist_credentials_synonym_in_node?(node)
+# Returns the gated key (canonical lowercase) whose value is spelled with a
+# non-canonical YAML 1.1 false synonym, or nil when no mapping in the tree
+# carries such a spelling. The walk covers every mapping in the document,
+# so job, step and composite-step spellings of either key are all found.
+def yaml11_false_synonym_key_in_node(node)
   case node
   when Psych::Nodes::Mapping
     node.children.each_slice(2) do |key, value|
-      return true if key.is_a?(Psych::Nodes::Scalar) && key.value.to_s.downcase == "persist-credentials" && yaml11_false_synonym_scalar?(value)
-      return true if persist_credentials_synonym_in_node?(key) || persist_credentials_synonym_in_node?(value)
+      if key.is_a?(Psych::Nodes::Scalar) && BOOLEAN_FALSE_GATE_KEYS.include?(key.value.to_s.downcase) && yaml11_false_synonym_scalar?(value)
+        return key.value.to_s.downcase
+      end
+
+      found = yaml11_false_synonym_key_in_node(key) || yaml11_false_synonym_key_in_node(value)
+      return found if found
     end
-    false
+    nil
   when Psych::Nodes::Sequence, Psych::Nodes::Document
-    node.children.any? { |child| persist_credentials_synonym_in_node?(child) }
+    node.children.each do |child|
+      found = yaml11_false_synonym_key_in_node(child)
+      return found if found
+    end
+    nil
   else
-    false
+    nil
   end
 end
 
 def yaml_boolean_synonym_errors(label, raw)
-  flagged = begin
-    persist_credentials_synonym_in_node?(Psych.parse(raw.to_s))
+  flagged_key = begin
+    yaml11_false_synonym_key_in_node(Psych.parse(raw.to_s))
   rescue Psych::SyntaxError
-    raw.to_s.match?(PERSIST_CREDENTIALS_YAML11_FALSE_RE)
+    if raw.to_s.match?(PERSIST_CREDENTIALS_YAML11_FALSE_RE)
+      "persist-credentials"
+    elsif raw.to_s.match?(CONTINUE_ON_ERROR_YAML11_FALSE_RE)
+      "continue-on-error"
+    end
   end
-  return [] unless flagged
+  return [] unless flagged_key
 
-  ["#{label}: persist-credentials must be the canonical false (YAML 1.1 no/off are parsed as false by this audit but handed to checkout as strings by the platform, evading the credential-persistence gate)"]
+  ["#{label}: #{flagged_key} must be the canonical false (YAML 1.1 no/off are parsed as false by this audit but handed to the platform as strings, evading the boolean gate for #{flagged_key})"]
 end
 
 # Duplicate mapping keys are the same parser-ambiguity class one shape
@@ -2423,6 +2447,150 @@ assert_true(
     "boolean shape #{shape_name} must be flagged by the raw scan, got #{raw_errs.inspect}"
   )
 end
+
+# Self-test the YAML 1.1 synonym scan against continue-on-error, the other
+# boolean gate held to explicit `== false` in this audit (job and step,
+# workflow and composite alike). Psych resolves `off`/`no` and case-variant
+# `False` to boolean false exactly as it does for persist-credentials
+# (proven above), so `continue-on-error: off` satisfies the parsed gate and
+# passes the parsed audit alone -- while the platform hands the runner the
+# string "off", which is not "false", and a failing verification job/step
+# can report success (the same false-green failure masking the
+# continue-on-error gate exists to close). Prove each spelling passes the
+# parsed audit alone yet is flagged by the raw scan (job-level here), that
+# a step-level spelling is flagged too, and that canonical `false` stays
+# clean while quoted "off"/"False" stay out of the raw scan (they parse as
+# strings, so the parsed gate already rejects them).
+%w[off Off OFF no No NO False FALSE fAlSe].each do |synonym|
+  raw_bad = <<~YAML
+    name: Template Fixture
+    on: [push]
+    concurrency:
+      group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    permissions:
+      contents: read
+    jobs:
+      verify:
+        permissions:
+          contents: read
+        runs-on: [self-hosted, macOS, ARM64, light, ci-pool]
+        continue-on-error: #{synonym}
+        steps:
+          - name: Check
+            run: "true"
+  YAML
+  parsed = YAML.safe_load(raw_bad, aliases: false)
+  parsed_errs = audit_workflow_or_template_doc("coe-synonym-#{synonym}", parsed, require_workflow_call: false)
+  assert_true(
+    parsed_errs.none? { |e| e.include?("continue-on-error") },
+    "continue-on-error synonym #{synonym.inspect} must pass the parsed audit alone (proves the gap), got #{parsed_errs.inspect}"
+  )
+  raw_errs = yaml_boolean_synonym_errors("coe-synonym-#{synonym}", raw_bad)
+  assert_true(
+    raw_errs.any? { |e| e.include?("continue-on-error") },
+    "continue-on-error synonym #{synonym.inspect} must be flagged by the raw scan, got #{raw_errs.inspect}"
+  )
+end
+
+# A step-level continue-on-error synonym (workflow or composite alike) is
+# the same hole one level down: the raw scan walks every mapping in the
+# document, so it flags the step spelling too, while the parsed audit
+# passes it alone.
+COE_STEP_SYNONYM_RAW = <<~YAML
+  name: Template Fixture
+  on: [push]
+  concurrency:
+    group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+    cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  permissions:
+    contents: read
+  jobs:
+    verify:
+      permissions:
+        contents: read
+      runs-on: [self-hosted, macOS, ARM64, light, ci-pool]
+      steps:
+        - name: Check
+          continue-on-error: off
+          run: "true"
+YAML
+assert_true(
+  audit_workflow_or_template_doc("coe-step-synonym", YAML.safe_load(COE_STEP_SYNONYM_RAW, aliases: false), require_workflow_call: false).empty?,
+  "step-level continue-on-error: off must pass the parsed audit alone (proves the gap)"
+)
+assert_true(
+  yaml_boolean_synonym_errors("coe-step-synonym", COE_STEP_SYNONYM_RAW).any? { |e| e.include?("continue-on-error") },
+  "step-level continue-on-error: off must be flagged by the raw scan"
+)
+assert_true(
+  yaml_boolean_synonym_errors("coe-composite-synonym", "runs:\n  using: composite\n  steps:\n    - name: Check\n      continue-on-error: False\n      shell: bash\n      run: \"true\"\n").any? { |e| e.include?("continue-on-error") },
+  "composite step continue-on-error: False must be flagged by the raw scan"
+)
+
+# Quoted-key, anchored-value and tagged-value shapes reach the same
+# continue-on-error hole through a different shape: Psych still parses
+# each to boolean false (so the parsed audit passes them), and the AST
+# walk flags the value node regardless of quoting/anchoring/tagging.
+{
+  "double-quoted-key" => %q{"continue-on-error": off},
+  "single-quoted-key" => %q{'continue-on-error': No},
+  "anchored-value" => "continue-on-error: &coe off",
+  "tagged-value" => "continue-on-error: !!bool off"
+}.each do |shape_name, coe_line|
+  raw_bad = <<~YAML
+    name: Template Fixture
+    on: [push]
+    concurrency:
+      group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    permissions:
+      contents: read
+    jobs:
+      verify:
+        permissions:
+          contents: read
+        runs-on: [self-hosted, macOS, ARM64, light, ci-pool]
+        steps:
+          - name: Check
+            #{coe_line}
+            run: "true"
+  YAML
+  parsed = YAML.safe_load(raw_bad, aliases: false)
+  parsed_errs = audit_workflow_or_template_doc("coe-shape-#{shape_name}", parsed, require_workflow_call: false)
+  assert_true(
+    parsed_errs.empty?,
+    "continue-on-error shape #{shape_name} must pass the parsed audit alone (proves the gap), got #{parsed_errs.inspect}"
+  )
+  raw_errs = yaml_boolean_synonym_errors("coe-shape-#{shape_name}", raw_bad)
+  assert_true(
+    raw_errs.any? { |e| e.include?("continue-on-error") },
+    "continue-on-error shape #{shape_name} must be flagged by the raw scan, got #{raw_errs.inspect}"
+  )
+end
+
+assert_true(
+  yaml_boolean_synonym_errors("coe-canonical", "continue-on-error: false\n").empty?,
+  "canonical continue-on-error: false must pass the raw scan"
+)
+%w[%q{"off"} %q{"False"}].each do |quoted_value|
+  assert_true(
+    yaml_boolean_synonym_errors("coe-quoted-value", "continue-on-error: #{quoted_value}\n").empty?,
+    "quoted continue-on-error value #{quoted_value} parses as a string and must pass the raw scan (the parsed gate still rejects it)"
+  )
+end
+assert_true(
+  audit_workflow_or_template_doc(
+    "coe-quoted-off-parsed",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("continue-on-error" => "off")
+      }
+    ),
+    require_workflow_call: false
+  ).any? { |e| e.include?("continue-on-error must be false") },
+  "quoted continue-on-error \"off\" (string, not boolean) must be rejected by the parsed gate"
+)
 
 # Self-test the duplicate-mapping-key raw scan: Psych resolves duplicate
 # keys last-wins (proven below), so a step spelling `uses: evil/action@v1`
