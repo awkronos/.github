@@ -517,7 +517,60 @@ end
 # choosing it is unscreened loosening); keys stay matched case-
 # insensitively and the shared function already covers job-level
 # reusable-call with: and composite steps.
-ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build].freeze
+# The scanner check-selection spellings are the same selection
+# hole one shape over again, on the same two scanner actions:
+# the thresholds above decide how strictly a finding is judged,
+# but these inputs decide which findings are ever looked for.
+# aquasecurity/trivy-action's `scan-type:` names the scan system
+# (caller selecting `scan-type: config` scans config only, never
+# the image vulnerabilities the gate exists to catch), its
+# `scanners:` names the check families that run (caller
+# selecting `scanners: vuln` alone never runs the secret/misconfig
+# scanners -- its pre-rename spelling `security-checks:` is the
+# same input on older pins), its `vuln-type:` names the package
+# types scanned (`os` alone never scans library vulnerabilities),
+# its `ignore-unfixed:` drops every unfixed vulnerability from
+# the report, its `format:` names the report format (caller
+# selecting `format: table` produces no SARIF for the upload
+# gate to consume), its `limit-severities-for-sarif:` is the
+# severity twin of the already-gated `severity:` one input name
+# over, and its `skip-setup-trivy:` skips the pinned Trivy
+# installation in favour of whatever binary the runner already
+# carries. github/codeql-action/init's `languages:` names the
+# languages analysed (caller selecting one language never
+# analyses the rest), its `queries:`/`quality-queries:` name the
+# query suites that run (caller selecting a narrow suite runs
+# fewer security queries), its `packs:` names the CodeQL packs
+# downloaded and executed, its `registries:` names the
+# registries those packs are downloaded from (a network
+# destination one input name over from the already-gated
+# registry-url:), its `tools:` names the CodeQL bundle -- a
+# version channel or a tarball URL the init step downloads and
+# executes, its `build-mode:` names how the analysis database
+# is built (`none` never builds the source), its
+# `analysis-kinds:` names the analysis kind (`code-quality`
+# never runs the code-scanning kind) and its `source-root:`
+# names the source tree analysed (a filesystem destination one
+# input name over from the already-gated path:). All seventeen
+# passed this audit with zero errors while the caller muted
+# whole scanner check families unscreened -- the exact
+# false-green loss already banned for thresholds, fail-fast
+# interpolation, job-level if: and continue-on-error, one
+# action over -- because the destination list held only
+# what-is-read/written and how-strict inputs, never
+# which-checks-run inputs. All seventeen now hold to the same
+# sanctioned set (static selections stay legitimate; a template
+# author choosing `scanners: vuln,secret` is a deliberate gate,
+# while a caller expression choosing it is unscreened
+# loosening); keys stay matched case-insensitively and the
+# shared function already covers job-level reusable-call with:
+# and composite steps. The bare `version:`/`cache:` spellings
+# stay out on purpose: they collide with legitimate wiring in
+# the shared reusables themselves (pnpm/action-setup's version
+# from a validating run-step's outputs, setup-node's cache
+# mode), the same collision class already exempted for cache
+# key/restore-keys/cache-dependency-path above.
+ACTION_WITH_DESTINATION_KEYS = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root].freeze
 
 def action_with_destination_errors(label, with_node, context)
   return [] unless with_node.is_a?(Hash)
@@ -2167,7 +2220,9 @@ assert_true(
   ["static-trivy-input-tfvars-ignores", "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "input" => "app.tar", "tf-vars" => "./terraform.tfvars", "trivyignores" => ".trivyignore", "ignore-policy" => "./policy.rego", "skip-dirs" => "vendor", "skip-files" => "README.md" }],
   ["static-sbom-artifact-name", "anchore/sbom-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "artifact-name" => "sbom.json", "output-file" => "sbom.json" }],
   ["static-trivy-severity-exit-code", "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "severity" => "CRITICAL,HIGH", "exit-code" => "1" }],
-  ["static-anchore-severity-cutoff-fail-build", "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "severity-cutoff" => "HIGH", "fail-build" => "true" }]
+  ["static-anchore-severity-cutoff-fail-build", "anchore/scan-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "severity-cutoff" => "HIGH", "fail-build" => "true" }],
+  ["static-trivy-check-selection", "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "scan-type" => "image", "scanners" => "vuln,secret", "vuln-type" => "os,library", "ignore-unfixed" => "false", "format" => "sarif", "limit-severities-for-sarif" => "HIGH,CRITICAL", "skip-setup-trivy" => "false" }],
+  ["static-codeql-check-selection", "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "tools" => "linked", "languages" => "javascript-typescript", "queries" => "security-extended", "quality-queries" => "quality", "packs" => "codeql/javascript-queries", "registries" => "ghcr.io", "build-mode" => "autobuild", "analysis-kinds" => "code-scanning", "source-root" => "." }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -5421,6 +5476,213 @@ assert_true(
     "with: severity must not interpolate unvalidated ${{ }} expressions"
   ],
   [
+    "trivy-scan-type-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "scan-type" => "${{ inputs.scan-type }}" } }]
+        )
+      }
+    ),
+    "with: scan-type must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-scanners-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "scanners" => "${{ inputs.scanners }}" } }]
+        )
+      }
+    ),
+    "with: scanners must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-security-checks-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "security-checks" => "${{ inputs.security-checks }}" } }]
+        )
+      }
+    ),
+    "with: security-checks must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-vuln-type-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "vuln-type" => "${{ matrix.vuln-type }}" } }]
+        )
+      }
+    ),
+    "with: vuln-type must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-ignore-unfixed-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "ignore-unfixed" => "${{ inputs.ignore-unfixed }}" } }]
+        )
+      }
+    ),
+    "with: ignore-unfixed must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-format-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "format" => "${{ inputs.format }}" } }]
+        )
+      }
+    ),
+    "with: format must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-limit-severities-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "limit-severities-for-sarif" => "${{ inputs.limit-severities-for-sarif }}" } }]
+        )
+      }
+    ),
+    "with: limit-severities-for-sarif must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "trivy-skip-setup-trivy-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "skip-setup-trivy" => "${{ inputs.skip-setup-trivy }}" } }]
+        )
+      }
+    ),
+    "with: skip-setup-trivy must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-tools-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "tools" => "${{ inputs.tools }}" } }]
+        )
+      }
+    ),
+    "with: tools must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-languages-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "languages" => "${{ matrix.language }}" } }]
+        )
+      }
+    ),
+    "with: languages must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-queries-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "queries" => "${{ inputs.queries }}" } }]
+        )
+      }
+    ),
+    "with: queries must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-quality-queries-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "quality-queries" => "${{ inputs.quality-queries }}" } }]
+        )
+      }
+    ),
+    "with: quality-queries must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-packs-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "packs" => "${{ inputs.packs }}" } }]
+        )
+      }
+    ),
+    "with: packs must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-registries-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "registries" => "${{ inputs.registries }}" } }]
+        )
+      }
+    ),
+    "with: registries must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-build-mode-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "build-mode" => "${{ inputs.build-mode }}" } }]
+        )
+      }
+    ),
+    "with: build-mode must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-analysis-kinds-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "analysis-kinds" => "${{ inputs.analysis-kinds }}" } }]
+        )
+      }
+    ),
+    "with: analysis-kinds must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-source-root-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "source-root" => "${{ inputs.source-root }}" } }]
+        )
+      }
+    ),
+    "with: source-root must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "codeql-languages-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Scan", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "LANGUAGES" => "${{ inputs.languages }}" } }]
+        )
+      }
+    ),
+    "with: languages must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-languages-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "languages" => "${{ inputs.languages }}" } }
+      }
+    ),
+    "with: languages must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
     "job-with-output-inputs-interpolation",
     valid_template_fixture.merge(
       "jobs" => {
@@ -6964,6 +7226,33 @@ assert_true(
       )
     ),
     "with: fail-build must not interpolate unvalidated ${{ }} expressions"
+  ]  ,
+  [
+    "composite-trivy-scan-type-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Scan", "uses" => "aquasecurity/trivy-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "scan-type" => "${{ inputs.scan-type }}" } }]
+      )
+    ),
+    "with: scan-type must not interpolate unvalidated ${{ }} expressions"
+  ]  ,
+  [
+    "composite-codeql-languages-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Scan", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "languages" => "${{ inputs.languages }}" } }]
+      )
+    ),
+    "with: languages must not interpolate unvalidated ${{ }} expressions"
+  ]  ,
+  [
+    "composite-codeql-tools-inputs-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Scan", "uses" => "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "tools" => "${{ inputs.tools }}" } }]
+      )
+    ),
+    "with: tools must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
