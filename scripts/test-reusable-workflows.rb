@@ -726,6 +726,21 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
           errors << "#{label}: job #{job_id} must pin uses to 40-hex SHA, got #{job_uses.inspect}"
         end
         errors.concat(action_with_destination_errors(label, job["with"], "job #{job_id}"))
+        # Same credential-material hole one level up: a reusable-call
+        # with: token:/github-token:/ssh-key:/ssh-known-hosts:/password:
+        # input forwards caller-supplied credential material to the callee
+        # (which declares it as an input and may write it to the runner --
+        # .npmrc, git config, docker client config -- before any validating
+        # run: script can screen it), bypassing the declared
+        # on.workflow_call.secrets contract exactly like the banned
+        # secrets: inherit above, but through the with: channel the
+        # step-level credential gate never inspected. Presence, not
+        # interpolation, is banned, matching the step-level gate: no shared
+        # template needs to pass any credential to a callee this way (the
+        # named secrets: mapping is the sanctioned channel). The job node
+        # itself is passed as the `step` argument: like a step, it carries
+        # the with: mapping under the same key.
+        errors.concat(credential_with_errors(label, job, "job #{job_id}"))
         # Same code-bearing-input hole one level up: a reusable-call
         # with: script: input forwards caller-selected code to the callee.
         errors.concat(script_code_input_errors(label, job["with"], "job #{job_id}"))
@@ -2915,6 +2930,69 @@ assert_true(
       }
     ),
     "with: script must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-credential-token-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "token" => "${{ inputs.npm-token }}" } }
+      }
+    ),
+    "must not specify credential-material with: token:"
+  ],
+  [
+    "job-with-credential-token-literal",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "token" => "hardcoded-token" } }
+      }
+    ),
+    "must not specify credential-material with: token:"
+  ],
+  [
+    "job-with-credential-github-token",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "github-token" => "${{ secrets.GITHUB_TOKEN }}" } }
+      }
+    ),
+    "must not specify credential-material with: github-token:"
+  ],
+  [
+    "job-with-credential-password",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "password" => "${{ inputs.docker-pw }}" } }
+      }
+    ),
+    "must not specify credential-material with: password:"
+  ],
+  [
+    "job-with-credential-ssh-key",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "ssh-key" => "${{ inputs.ssh-key }}" } }
+      }
+    ),
+    "must not specify credential-material with: ssh-key:"
+  ],
+  [
+    "job-with-credential-ssh-known-hosts",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "ssh-known-hosts" => "evil.example.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ" } }
+      }
+    ),
+    "must not specify credential-material with: ssh-known-hosts:"
+  ],
+  [
+    "job-with-credential-key-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "TOKEN" => "${{ inputs.npm-token }}" } }
+      }
+    ),
+    "must not specify credential-material with: token:"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
