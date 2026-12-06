@@ -310,10 +310,42 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       if job.key?("services")
         errors << "#{label}: job #{job_id} must not specify services: (unpinned image execution bypasses the SHA pin audit)"
       end
+      # Job-level `if:` selects whether the job runs at all. An
+      # expression-selected skip (`if: ${{ inputs.skip }}`,
+      # `if: ${{ matrix.d }}` or the bare `if: inputs.skip` form that
+      # GitHub evaluates without ${{ }} delimiters) lets caller/matrix
+      # context suppress a required verification job while this audit's
+      # other gates still pass on the skipped job's static shape -- the
+      # same false-green loss the concurrency cancel-main gate closes,
+      # through execution gating rather than cancellation. No shared
+      # reusable needs a job-level if (step-level if: for optional
+      # cache/lint steps stays legitimate), so the key is forbidden
+      # outright in any value form. Value presence, not a ${{
+      # substring check, is used because GitHub also evaluates bare
+      # `if:` expressions with no delimiters.
+      if job.key?("if")
+        errors << "#{label}: job #{job_id} must not specify if: (expression-selected job skipping suppresses required verification)"
+      end
+      # `continue-on-error:` selects failure semantics: a job/step
+      # reporting success after failing makes a red verification signal
+      # read green. Literal true, quoted/coerced truthy strings and
+      # ${{ }} interpolation (`${{ inputs.mask }}`) all let caller/matrix
+      # context mask failures the same way job if: skips them. The key
+      # is held to explicit boolean false (absent is fine); every other
+      # present value is forbidden. Value identity against boolean
+      # false is used (not a substring check) because GitHub coerces
+      # truthy strings for booleans and evaluates bare `if:`-style
+      # spellings without delimiters.
+      if job.key?("continue-on-error") && job["continue-on-error"] != false
+        errors << "#{label}: job #{job_id} continue-on-error must be false (failure masking reports green on red)"
+      end
       steps = job["steps"].to_a
       steps.each do |step|
         errors.concat(case_variant_errors(label, step, STEP_STRUCTURAL_KEYS, "step #{step["name"].inspect}"))
         errors.concat(shell_interpolation_errors(label, step["shell"], "step #{step["name"].inspect}"))
+        if step.key?("continue-on-error") && step["continue-on-error"] != false
+          errors << "#{label}: step #{step["name"].inspect} continue-on-error must be false (failure masking reports green on red)"
+        end
         if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
           errors << "#{label}: step #{step["name"].inspect} must pin uses to 40-hex SHA, got #{step["uses"].inspect}"
         end
@@ -409,6 +441,9 @@ def audit_composite_action_doc(label, data)
   steps.each do |step|
     errors.concat(case_variant_errors(label, step, STEP_STRUCTURAL_KEYS, "step #{step["name"].inspect}"))
     errors.concat(shell_interpolation_errors(label, step["shell"], "step #{step["name"].inspect}"))
+    if step.key?("continue-on-error") && step["continue-on-error"] != false
+      errors << "#{label}: step #{step["name"].inspect} continue-on-error must be false (failure masking reports green on red)"
+    end
     if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
       errors << "#{label}: step #{step["name"].inspect} must pin action to 40-hex SHA, got #{step["uses"].inspect}"
     end
@@ -506,6 +541,41 @@ assert_true(
     require_workflow_call: false
   ).empty?,
   "sanctioned fromJSON(inputs.runs-on) runs-on must pass audit_workflow_or_template_doc"
+)
+
+# Explicit continue-on-error: false (job and step) documents do-not-mask
+# intent and must pass; only truthy/interpolated masking is banned.
+assert_true(
+  audit_workflow_or_template_doc(
+    "continue-on-error-false-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "continue-on-error" => false,
+          "steps" => [{ "name" => "Check", "continue-on-error" => false, "run" => "true" }]
+        )
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "explicit continue-on-error: false must pass audit_workflow_or_template_doc"
+)
+
+# Step-level if: gating optional cache/lint steps on inputs is legitimate
+# and must keep passing; only job-level if: (whole-job suppression) is banned.
+assert_true(
+  audit_workflow_or_template_doc(
+    "step-if-optional-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Check", "if" => "${{ inputs.cache != '' }}", "run" => "true" }]
+        )
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "step-level if: on optional steps must pass audit_workflow_or_template_doc"
 )
 
 # Static top-level env (no expression interpolation) is legitimate and must pass.
@@ -1062,6 +1132,72 @@ assert_true(
       }
     ),
     "runs-on must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-if-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "if" => "${{ inputs.skip }}"
+        )
+      }
+    ),
+    "must not specify if:"
+  ],
+  [
+    "job-if-bare-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "if" => "inputs.skip"
+        )
+      }
+    ),
+    "must not specify if:"
+  ],
+  [
+    "job-if-literal-false",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "if" => false
+        )
+      }
+    ),
+    "must not specify if:"
+  ],
+  [
+    "job-continue-on-error-true",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "continue-on-error" => true
+        )
+      }
+    ),
+    "continue-on-error must be false"
+  ],
+  [
+    "step-continue-on-error-true",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Bad", "continue-on-error" => true, "run" => "true" }]
+        )
+      }
+    ),
+    "continue-on-error must be false"
+  ],
+  [
+    "step-continue-on-error-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Bad", "continue-on-error" => "${{ inputs.mask }}", "run" => "true" }]
+        )
+      }
+    ),
+    "continue-on-error must be false"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -1327,6 +1463,24 @@ assert_true(
       )
     ),
     "must not specify runs.image: (unpinned image execution bypasses the SHA pin audit)"
+  ],
+  [
+    "composite-step-continue-on-error-true",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Bad", "continue-on-error" => true, "shell" => "bash", "run" => "true" }]
+      )
+    ),
+    "continue-on-error must be false"
+  ],
+  [
+    "composite-step-continue-on-error-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Bad", "continue-on-error" => "${{ inputs.mask }}", "shell" => "bash", "run" => "true" }]
+      )
+    ),
+    "continue-on-error must be false"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
