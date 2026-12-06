@@ -938,7 +938,62 @@ end
 # case-insensitively, the hyphen twin (`results-file`)
 # derives mechanically, and the shared function already
 # covers job-level reusable-call with: and composite steps.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file].freeze
+# The setup-java spellings are the same file/network selection
+# holes one action over (and, for one of them, one spelling
+# over) from already-gated neighbours, on the toolchain setup
+# action whose other inputs are already heavily gated. First,
+# the JDK-archive input: actions/setup-java documents
+# `jdk-file:` ("Path to where the compressed JDK is
+# located") as its real spelling, with `jdkFile:` as the
+# deprecated alias -- and the gate above holds `jdkfile:`,
+# which is the camel alias downcased, never the real hyphenated
+# name, so `jdk-file: ${{ inputs.jdk }}` read and unpacked a
+# caller-selected JDK archive on the shared self-hosted pool
+# while this audit saw only benign setup wiring (a
+# hyphenated name is not a separator twin of a spaceless one --
+# the separator-twin derivation maps hyphen<->underscore,
+# it cannot insert a hyphen into `jdkfile`). Second, the
+# version-manifest sibling: `java-version-file:` names the
+# .java-version/.tool-versions/.sdkmanrc file the action reads
+# to resolve the JDK version it downloads (with `distribution:`
+# absent, the manifest even supplies the distribution), the
+# exact analogue of the already-gated node-version-file:/
+# python-version-file:/go-version-file: trio, which the list
+# never matched because the name carries the java- prefix.
+# Third, the Maven network destinations: `mvn-repositories:` /
+# `mvn-plugin-repositories:` select the dependency and plugin
+# repository URLs (format `repository-id:repository-url:
+# snapshots-enabled`) the action writes into the generated
+# settings.xml and the build then downloads dependencies and
+# EXECUTES plugins from -- network destinations one input name
+# over from the already-gated setup-dotnet `source-url:` and
+# setup-node `registry-url:` (plugin repositories are
+# code-bearing), while `mvn-mirrors:` selects the
+# `mirror-id:mirror-url:mirror-of` mirror URLs every other
+# repository's artefacts are proxied through -- the exact
+# analogue of the already-gated setup-node/setup-python
+# `mirror:`. All five passed this audit with zero errors while
+# the runner read a caller-selected JDK archive and version
+# manifest, and downloaded build dependencies and plugins
+# through caller-chosen repositories and mirrors on the shared
+# self-hosted pool. All five now hold to the same sanctioned
+# set (static selections stay legitimate; a template author
+# pinning `mvn-mirrors: mirror:https://repo.maven.apache.org/
+# maven2:central` is a deliberate toolchain gate, while a
+# caller expression choosing it is unscreened toolchain
+# sourcing); keys stay matched case-insensitively, the
+# hyphen/underscore twins (jdk_file, java_version_file,
+# mvn_repositories, mvn_plugin_repositories, mvn_mirrors)
+# derive mechanically, and the shared function already covers
+# job-level reusable-call with: and composite steps. The
+# phantom `jdkfile:` spelling stays in the list as defence in
+# depth (it covers the `jdkFile:` camel alias downcased, and any
+# sibling spelled without the hyphen); non-destination
+# setup-java wiring (java-version, distribution, cache,
+# check-latest, server-username and the other shape inputs the
+# credential note below already exempts) keeps its legitimate
+# expressions.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -946,7 +1001,7 @@ ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-
 # cache_local_path/cache-local-path, sarif_file/sarif-file and
 # body_path/body-path pairs prove it), so every hyphen/underscore
 # variant of a listed destination key is held to the same sanctioned
-# set mechanically instead of lagging one twin per change (73
+# set mechanically instead of lagging one twin per change (105
 # remaining twins, e.g. registry_url, working_directory,
 # output_file, config_file, source_root, checkout-path). Matches
 # stay exact after downcasing, never substring or prefix matches,
@@ -1246,6 +1301,7 @@ CREDENTIAL_MATERIAL_WITH_KEYS_BASE = %w[
   registry-credentials registry_credentials
   mirror-token
   repo_token
+  mvn-server-credentials mvn-server-repository-origins
 ].freeze
 # The mirror-token input is the same credential hole one input name
 # over again, on the same two setup actions as the already-gated
@@ -1278,6 +1334,46 @@ CREDENTIAL_MATERIAL_WITH_KEYS_BASE = %w[
 # case-insensitively, the hyphen twin (repo-token) derives
 # mechanically, and the shared function already covers
 # job-level reusable-call with: and composite steps.
+# The setup-java Maven credential spellings are the same
+# credential hole one input name over from already-gated
+# neighbours, on the toolchain setup action already gated
+# for jdk-file:/java-version-file:/mvn-repositories: above:
+# actions/setup-java's `mvn-server-credentials:` is the
+# multiline server credential list (`server-id:USERNAME_ENV:
+# PASSWORD_ENV`) the action writes into its generated
+# ~/.m2/settings.xml for Maven server authentication -- the
+# exact analogue of anchore's already-gated
+# `registry-credentials:` (registry host to
+# username/password/token entries) and of build-push's
+# already-gated `secret-envs:` (env-value names bound to
+# their credential role) -- so
+# `mvn-server-credentials: ${{ inputs.mvn-credentials }}`
+# delivered caller-supplied credential bindings with zero
+# errors while the action wrote them into settings.xml on the
+# runner. Its companion `mvn-server-repository-origins:` is
+# the credential-origin selection (multiline
+# `server-id:repository-origin` list deciding which
+# repository origins the configured credentials are released
+# to), the credential-scope-selection analogue of docker/
+# login's already-gated `scope:` and of create-github-app-
+# token's gated `repositories:` (which resources a minted
+# credential is released to) -- so
+# `mvn-server-repository-origins: ${{ inputs.origins }}`
+# redirected credential release to caller-named origins with
+# zero errors. Both now hold to the same presence ban; keys
+# stay matched case-insensitively, the hyphen/underscore
+# twins (mvn_server_credentials,
+# mvn_server_repository_origins) derive mechanically, and the
+# shared function already covers job-level reusable-call
+# with: and composite steps. Non-credential setup-java wiring
+# (java-version, distribution, architecture, check-latest,
+# force-download, set-default, server-id, the *-env-var name
+# inputs which only NAME a job env var, cache/cache-jdk, the
+# *-central shape toggles, and job-status) stays legitimate;
+# setup-java's single-server `server-password:` name, which is
+# likewise an env-var-name alias on that action, is already in
+# the base list above as a material key (conservative) and is
+# not repeated here.
 # Separator twins (see above): every hyphen/underscore variant of a
 # credential key below resolves to the same INPUT_* hand-off, so the
 # twins are included mechanically rather than enumerated one at a time.
@@ -1960,7 +2056,8 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         # github-pat:/token-setup-trivy:/registry-password:/
         # app-private-key:/github_token:/branch-token:/
         # registry-credentials:/registry_credentials:/mirror-token:/
-        # repo_token:/repo-token:/permission-* family)
+        # repo_token:/repo-token:/mvn-server-credentials:/
+        # mvn-server-repository-origins:/permission-* family)
         # input forwards caller-supplied credential material to the callee
         # (which declares it as an input and may write it to the runner --
         # .npmrc, git config, docker client config -- before any validating
@@ -2950,7 +3047,9 @@ assert_true(
   ["static-sarif-file", "github/upload-sarif@0057852bfaa89a56745cba8c7296529d2fc39830", { "sarif_file" => "results.sarif", "category" => "security" }],
   ["runner-temp-sarif-file", "github/upload-sarif@0057852bfaa89a56745cba8c7296529d2fc39830", { "sarif_file" => "${{ runner.temp }}/results.sarif" }],
   ["static-codeql-analyze-selection", "github/codeql-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "category" => "code-scanning", "upload" => "always" }],
-  ["static-upload-sarif-checkout-path", "github/upload-sarif@0057852bfaa89a56745cba8c7296529d2fc39830", { "checkout_path" => "${{ github.workspace }}" }]
+  ["static-upload-sarif-checkout-path", "github/upload-sarif@0057852bfaa89a56745cba8c7296529d2fc39830", { "checkout_path" => "${{ github.workspace }}" }],
+  ["static-setup-java-jdk-file-java-version-file", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", { "jdk-file" => "./jdk.tar.gz", "java-version-file" => ".java-version" }],
+  ["static-setup-java-mvn-destinations", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", { "mvn-repositories" => "central:https://repo.maven.apache.org/maven2:false", "mvn-plugin-repositories" => "plugins:https://repo.maven.apache.org/maven2:false", "mvn-mirrors" => "mirror:https://repo.maven.apache.org/maven2:central" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -8707,6 +8806,124 @@ TOGGLE_FIXTURES.each do |case_name, uses, key, twin, static_value|
   assert_true(
     audit_workflow_or_template_doc("static-#{case_name}-ok", static_doc, require_workflow_call: false).empty?,
     "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Self-test the setup-java destination spellings: actions/setup-java's
+# `jdk-file:` is the real (documented) spelling of the compressed-JDK
+# location input -- the destination gate holds `jdkfile:` (the
+# deprecated camel alias `jdkFile:` downcases to it), but the real
+# hyphenated spelling never matched the gate's list, so
+# `jdk-file: ${{ inputs.jdk }}` read a caller-selected JDK archive with
+# zero errors while the runner extracted it onto the shared self-hosted
+# pool; `java-version-file:` is the version-manifest sibling of the
+# already-gated node/python/go-version-file family (which manifest the
+# action reads to resolve the toolchain it downloads); `mvn-repositories:`
+# / `mvn-plugin-repositories:` select the Maven dependency and plugin
+# repository URLs the action downloads build dependencies and
+# build-executing plugins from (network destinations one input name
+# over from the already-gated source-url:; plugin repositories are
+# code-bearing, as their plugins execute during the build); and
+# `mvn-mirrors:` selects the mirror URLs every other repository's
+# artefacts are proxied through (the exact analogue of the already-
+# gated setup-node `mirror:`). Prove each spelling is flagged at step,
+# job and composite level, in both separator spellings, and that a
+# static selection stays legitimate. The companion credential spellings
+# (`mvn-server-credentials:` / `mvn-server-repository-origins:`) are
+# proved below through the presence ban instead.
+SETUP_JAVA_DESTINATION_FIXTURES = [
+  ["setup-java-jdk-file", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "jdk-file", "jdk_file", "./jdk.tar.gz"],
+  ["setup-java-java-version-file", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "java-version-file", "java_version_file", ".java-version"],
+  ["setup-java-mvn-repositories", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "mvn-repositories", "mvn_repositories", "custom:https://repo.maven.apache.org/maven2:false"],
+  ["setup-java-mvn-plugin-repositories", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "mvn-plugin-repositories", "mvn_plugin_repositories", "plugins:https://repo.maven.apache.org/maven2:false"],
+  ["setup-java-mvn-mirrors", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "mvn-mirrors", "mvn_mirrors", "mirror:https://repo.maven.apache.org/maven2:central"]
+].freeze
+SETUP_JAVA_DESTINATION_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  [
+    ["step-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.destination }}" } }, key],
+    ["step-twin-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { twin => "${{ matrix.destination }}" } }, twin]
+  ].each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("with: #{expected_key} must not interpolate unvalidated ${{ }} expressions") },
+      "validator self-test #{sub_name} must catch with: #{expected_key} interpolation, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.destination }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test job-with-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.destination }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test composite-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  static_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+      "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => static_value } }]
+    ) }
+  )
+  assert_true(
+    audit_workflow_or_template_doc("static-#{case_name}-ok", static_doc, require_workflow_call: false).empty?,
+    "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Self-test the setup-java credential spellings: actions/setup-java's
+# `mvn-server-credentials:` is the multiline Maven server credential
+# list (`server-id:USERNAME_ENV:PASSWORD_ENV`) the action writes into
+# the generated ~/.m2 settings.xml, one input name over from the
+# already-gated anchore `registry-credentials:` -- and the exact
+# analogue of the already-gated build-push `secret-envs:` (names
+# binding env values to their credential role). Its companion
+# `mvn-server-repository-origins:` is the credential-origin selection
+# (`server-id:repository-origin`) deciding which repository origins
+# the configured credentials are released to -- the credential-scope
+# selection analogue of docker/login's already-gated `scope:`, one
+# action over. Prove each spelling is flagged BY PRESENCE (static and
+# interpolated alike, matching the repo_token precedent) at step, job
+# and composite level, in both separator spellings and in any case.
+SETUP_JAVA_CREDENTIAL_FIXTURES = [
+  ["setup-java-mvn-server-credentials", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "mvn-server-credentials", "mvn_server_credentials", "central:MAVEN_USER:MAVEN_PASS"],
+  ["setup-java-mvn-server-repository-origins", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "mvn-server-repository-origins", "mvn_server_repository_origins", "central:https://repo.maven.apache.org/maven2"]
+].freeze
+SETUP_JAVA_CREDENTIAL_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  [
+    ["step-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.mvn-credentials }}" } }, key],
+    ["step-static-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key => static_value } }, key],
+    ["step-twin-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { twin => "${{ matrix.mvn-credentials }}" } }, twin],
+    ["step-case-#{case_name}", { "name" => "Setup", "uses" => uses, "with" => { key.upcase => static_value } }, key]
+  ].each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("must not specify credential-material with: #{expected_key}:") },
+      "validator self-test #{sub_name} must catch credential-material with: #{expected_key}, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.mvn-credentials }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("must not specify credential-material with: #{key}:") },
+    "validator self-test job-with-#{case_name} must catch credential-material with: #{key}, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup", "uses" => uses, "with" => { key => "${{ inputs.mvn-credentials }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("must not specify credential-material with: #{key}:") },
+    "validator self-test composite-#{case_name} must catch credential-material with: #{key}, got #{errs.inspect}"
   )
 end
 
