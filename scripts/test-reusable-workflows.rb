@@ -99,6 +99,26 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       if job["permissions"] != { "contents" => "read" }
         errors << "#{label}: job #{job_id} must declare permissions {contents: read}"
       end
+      # Job-level concurrency overrides workflow-level concurrency in GitHub
+      # Actions, so a job group like ci-${{ github.ref }} with
+      # cancel-in-progress: true can cancel main runs even when the top-level
+      # group is SHA-keyed. Hold any job-level mapping to the same SHA-keyed
+      # main / non-cancelling rule; string form is forbidden (same as top-level).
+      if job.key?("concurrency")
+        job_conc = job["concurrency"]
+        unless job_conc.is_a?(Hash)
+          errors << "#{label}: job #{job_id} concurrency must be a mapping with SHA-keyed main group, got #{job_conc.inspect}"
+        else
+          job_group = job_conc["group"].to_s
+          job_cancel = job_conc["cancel-in-progress"]
+          unless job_group.include?(MAIN_SHA_KEY_EXPR)
+            errors << "#{label}: job #{job_id} concurrency.group must key refs/heads/main on github.sha (#{MAIN_SHA_KEY_EXPR}), got #{job_group.inspect}"
+          end
+          unless job_cancel == MAIN_CANCEL_EXPR
+            errors << "#{label}: job #{job_id} concurrency.cancel-in-progress must be #{MAIN_CANCEL_EXPR.inspect}, got #{job_cancel.inspect}"
+          end
+        end
+      end
       # Job-level reusable-workflow calls (job.uses) execute remote code with
       # the caller's token, so they are held to the same 40-hex SHA pin as
       # step-level actions; local ./ calls run in-repo code and need no ref.
@@ -208,6 +228,19 @@ assert_true(
   )
 end
 
+# Job-level concurrency that is itself SHA-keyed with non-cancelling main is compliant.
+job_conc_ok = valid_template_fixture.merge(
+  "jobs" => {
+    "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+      "concurrency" => { "group" => "ci-${{ github.repository }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}", "cancel-in-progress" => "${{ github.ref != 'refs/heads/main' }}" }
+    )
+  }
+)
+assert_true(
+  audit_workflow_or_template_doc("job-concurrency-ok", job_conc_ok, require_workflow_call: false).empty?,
+  "SHA-keyed job-level concurrency must pass audit_workflow_or_template_doc"
+)
+
 # Uppercase checkout spelling with persist-credentials: false is compliant.
 uppercase_ok = valid_template_fixture.merge(
   "jobs" => {
@@ -296,6 +329,26 @@ assert_true(
       }
     ),
     "must pin uses to 40-hex SHA"
+  ],
+  [
+    "job-concurrency-string",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge("concurrency" => "my-group")
+      }
+    ),
+    "job verify concurrency must be a mapping"
+  ],
+  [
+    "job-concurrency-hash-cancel",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "concurrency" => { "group" => "ci-${{ github.ref }}", "cancel-in-progress" => true }
+        )
+      }
+    ),
+    "job verify concurrency.group must key refs/heads/main on github.sha"
   ],
   [
     "uppercase-checkout-no-persist",
