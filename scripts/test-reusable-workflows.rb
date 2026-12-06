@@ -201,7 +201,8 @@ end
 # `args:`, `push:`, `load:`, `pull:`, `provenance:`, `attests:`,
 # `skip-db-update:`, `skip-java-db-update:`, `skip-policy-update:`,
 # `output-format:`, `only-fixed:`, `image-digest:`,
-# `if-no-files-found:`) or a network destination (`registry-url:`, `registry:`,
+# `if-no-files-found:`, `driver-opts:`, `buildkitd-flags:`,
+# `buildkitd-config:`, `buildkitd-config-inline:`) or a network destination (`registry-url:`, `registry:`,
 # `endpoint:`,
 # `source-url:`, `github-api-url:`) are evaluated by
 # the runner before
@@ -759,7 +760,36 @@ end
 # output_format, only_fixed, if_no_files_found) are derived
 # mechanically, and the shared function already covers job-level
 # reusable-call with: and composite steps.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found].freeze
+# The builder-daemon spellings are the same execution-configuration
+# hole one action over from the already-gated build-push builder:/
+# target:/network: family and setup-buildx driver:/endpoint: pair,
+# on the setup-buildx action itself: docker/setup-buildx-action's
+# `driver-opts:` (documented as e.g. `image=moby/buildkit:master`
+# -- driver-specific options spliced into `buildx create`, so a
+# caller-selected `image=` names a BuildKit image the runner
+# pulls and executes and a caller-selected `network=`/`env.*`
+# re-homes the daemon), its `buildkitd-flags:` (BuildKit daemon
+# flags the action passes to the buildkitd process it starts --
+# caller-selected `--oci-worker-net=host` hands the build the
+# runner's network, `--rootless=false` drops the daemon's
+# privilege boundary), and its `buildkitd-config:`/
+# `buildkitd-config-inline:` (the daemon config file, or the
+# inline TOML itself, the action writes and starts buildkitd
+# with -- caller-selected `[registry.*.mirrors]` redirects every
+# base-image pull through a caller mirror whose layers the
+# builder then executes). All four passed this audit with zero
+# errors while the shared self-hosted runner created and started
+# a caller-configured builder daemon unscreened. All four now
+# hold to the same sanctioned set (static selections stay
+# legitimate; a template author pinning
+# `driver-opts: image=moby/buildkit:v0.16.0` is a deliberate
+# builder gate, while a caller expression choosing it is
+# unscreened daemon configuration); keys stay matched case-
+# insensitively, the hyphen/underscore twins (driver_opts,
+# buildkitd_flags, buildkitd_config, buildkitd_config_inline)
+# are derived mechanically, and the shared function already
+# covers job-level reusable-call with: and composite steps.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -7660,6 +7690,176 @@ end
       "jobs" => {
         "verify" => valid_template_fixture.dig("jobs", "verify").merge(
           "steps" => [{ "name" => "Upload", "uses" => "actions/upload-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "if-no-files-found" => "error" } }]
+        )
+      }
+    )
+  ]
+].each do |case_name, ok_doc|
+  assert_true(
+    audit_workflow_or_template_doc(case_name, ok_doc, require_workflow_call: false).empty?,
+    "validator self-test #{case_name} must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Self-test the builder-daemon with: inputs (driver-opts, buildkitd-flags,
+# buildkitd-config, buildkitd-config-inline): each decides how the BuildKit
+# builder daemon itself is configured and executed -- which buildkit image
+# it runs, which daemon flags it starts with, and which daemon config it
+# reads -- the same execution-configuration hole one input name over from
+# the already-gated setup-buildx driver:/endpoint: and build-push
+# builder: spellings -- but none of them was in the destination list, so
+# each template below passed with zero errors. Prove each is flagged
+# (step, job-level reusable-call and composite shapes, case variants and
+# separator twins), and that static and sanctioned-composition values stay
+# green.
+[
+  [
+    "setup-buildx-driver-opts-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Buildx", "uses" => "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "driver-opts" => "${{ inputs.driver-opts }}" } }]
+        )
+      }
+    ),
+    "with: driver-opts must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-buildx-driver-opts-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Buildx", "uses" => "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "DRIVER-OPTS" => "${{ inputs.driver-opts }}" } }]
+        )
+      }
+    ),
+    "with: driver-opts must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-buildx-driver-opts-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Buildx", "uses" => "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "driver_opts" => "${{ inputs.driver-opts }}" } }]
+        )
+      }
+    ),
+    "with: driver_opts must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-buildx-buildkitd-flags-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Buildx", "uses" => "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "buildkitd-flags" => "${{ inputs.buildkitd-flags }}" } }]
+        )
+      }
+    ),
+    "with: buildkitd-flags must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-buildx-buildkitd-flags-underscore-twin",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Buildx", "uses" => "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "buildkitd_flags" => "${{ inputs.buildkitd-flags }}" } }]
+        )
+      }
+    ),
+    "with: buildkitd_flags must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-buildx-buildkitd-config-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Buildx", "uses" => "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "buildkitd-config" => "${{ inputs.buildkitd-config }}" } }]
+        )
+      }
+    ),
+    "with: buildkitd-config must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "setup-buildx-buildkitd-config-inline-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Buildx", "uses" => "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "buildkitd-config-inline" => "${{ inputs.buildkitd-config-inline }}" } }]
+        )
+      }
+    ),
+    "with: buildkitd-config-inline must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-driver-opts-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "driver-opts" => "${{ inputs.driver-opts }}" } }
+      }
+    ),
+    "with: driver-opts must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-with-buildkitd-flags-interpolated",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "buildkitd-flags" => "${{ inputs.buildkitd-flags }}" } }
+      }
+    ),
+    "with: buildkitd-flags must not interpolate unvalidated ${{ }} expressions"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+[
+  [
+    "composite-setup-buildx-driver-opts-interpolated",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup Buildx", "uses" => "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "driver-opts" => "${{ inputs.driver-opts }}" } }] } },
+    "with: driver-opts must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-setup-buildx-buildkitd-flags-interpolated",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup Buildx", "uses" => "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "buildkitd-flags" => "${{ inputs.buildkitd-flags }}" } }] } },
+    "with: buildkitd-flags must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-setup-buildx-buildkitd-config-inline-interpolated",
+    { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Setup Buildx", "uses" => "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "buildkitd-config-inline" => "${{ inputs.buildkitd-config-inline }}" } }] } },
+    "with: buildkitd-config-inline must not interpolate unvalidated ${{ }} expressions"
+  ]
+].each do |case_name, bad_doc, expected_msg|
+  errs = audit_composite_action_doc(case_name, bad_doc)
+  assert_true(
+    errs.any? { |e| e.include?(expected_msg) },
+    "validator self-test #{case_name} must catch #{expected_msg.inspect}, got #{errs.inspect}"
+  )
+end
+
+# Static and sanctioned-composition values of the new keys stay
+# legitimate (the gate holds the interpolated selection, not the
+# input name's presence).
+[
+  [
+    "static-setup-buildx-daemon-config-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Buildx", "uses" => "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "driver" => "docker-container", "driver-opts" => "image=moby/buildkit:v0.16.0", "buildkitd-flags" => "--oci-worker-net=none", "buildkitd-config" => "./buildkitd.toml", "buildkitd-config-inline" => "[registry.'docker.io'.mirrors]" } }]
+        )
+      }
+    )
+  ],
+  [
+    "sanctioned-setup-buildx-buildkitd-config-ok",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Buildx", "uses" => "docker/setup-buildx-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "buildkitd-config" => "${{ runner.temp }}/buildkitd.toml" } }]
         )
       }
     )
