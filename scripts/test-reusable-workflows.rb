@@ -520,6 +520,23 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       if collect_strings(job["environment"]).any? { |s| s.include?("${{") }
         errors << "#{label}: job #{job_id} environment must not interpolate unvalidated ${{ }} expressions (expression-selected environments expose any environment's secrets and bypass its protection rules)"
       end
+      # Job-level `secrets:` on a reusable-workflow call selects which
+      # caller secrets the called workflow receives, and the runner
+      # resolves it before any validating run script can screen it --
+      # the same secret-selection hole already banned for
+      # environment: (which environment's secrets the job receives),
+      # one field over. The non-mapping form `secrets: inherit` passes
+      # EVERY caller secret to the called workflow, bypassing the
+      # called workflow's declared on.workflow_call.secrets contract
+      # entirely (it can claim any secret name and receive it). An
+      # explicit mapping ({NAME: "${{ secrets.NAME }}"}) stays
+      # legitimate: it names each secret intentionally, exactly like a
+      # static environment name. Only the inherit (non-mapping) form
+      # is banned; any non-mapping value is rejected so a case or
+      # spelling variant of inherit cannot slip through.
+      if job.key?("secrets") && !job["secrets"].is_a?(Hash)
+        errors << "#{label}: job #{job_id} must not use secrets: inherit (passes all caller secrets to the called workflow, bypassing its declared secrets contract)"
+      end
       steps = job["steps"].to_a
       steps.each do |step|
         errors.concat(case_variant_errors(label, step, STEP_STRUCTURAL_KEYS, "step #{step["name"].inspect}"))
@@ -782,6 +799,28 @@ assert_true(
     "static job environment #{idx} must pass audit_workflow_or_template_doc"
   )
 end
+
+# An explicit named secrets mapping on a reusable-call job is legitimate
+# and must pass: it names each secret intentionally
+# ({NAME: "${{ secrets.NAME }}"}), unlike secrets: inherit, which passes
+# every caller secret and bypasses the called workflow's declared
+# on.workflow_call.secrets contract.
+assert_true(
+  audit_workflow_or_template_doc(
+    "named-secrets-mapping",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => {
+          "permissions" => { "contents" => "read" },
+          "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262",
+          "secrets" => { "TOKEN" => "${{ secrets.TOKEN }}" }
+        }
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "explicit named secrets mapping on a reusable-call job must pass audit_workflow_or_template_doc"
+)
 
 # Static top-level env (no expression interpolation) is legitimate and must pass.
 assert_true(
@@ -1518,6 +1557,33 @@ assert_true(
       }
     ),
     "environment must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-secrets-inherit",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "secrets" => "inherit" }
+      }
+    ),
+    "must not use secrets: inherit"
+  ],
+  [
+    "job-secrets-inherit-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "secrets" => "Inherit" }
+      }
+    ),
+    "must not use secrets: inherit"
+  ],
+  [
+    "job-secrets-non-mapping-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "secrets" => "${{ inputs.secrets }}" }
+      }
+    ),
+    "must not use secrets: inherit"
   ],
   [
     "job-continue-on-error-true",
