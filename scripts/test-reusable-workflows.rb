@@ -147,6 +147,20 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
           errors << "#{label}: step #{step["name"].inspect} must pin uses to 40-hex SHA, got #{step["uses"].inspect}"
         end
+        # Step env on an action (uses:) step is evaluated by the runner before
+        # the action process starts, with no chance for a validating run:
+        # script to screen the value. That is the same pre-action interpolation
+        # hole banned at the top and job levels, one level down; a template
+        # putting env: {FOO: "${{ inputs... }}"} on a checkout/setup action
+        # passed this audit silently. Run: steps keep the sanctioned env
+        # indirection (their own script validates the value), so only uses:
+        # steps are banned. Static env on action steps stays legitimate.
+        if step.key?("uses")
+          step_env = step["env"]
+          if step_env.is_a?(Hash) && step_env.values.any? { |v| v.to_s.include?("${{") }
+            errors << "#{label}: step #{step["name"].inspect} env must not interpolate unvalidated ${{ }} expressions on an action (uses:) step"
+          end
+        end
         # GitHub resolves owner/repo case-insensitively, so detect checkout
         # case-insensitively or Actions/Checkout@<sha> bypasses this gate.
         if step["uses"].to_s.downcase.start_with?("actions/checkout@") && step.dig("with", "persist-credentials") != false
@@ -180,6 +194,14 @@ def audit_composite_action_doc(label, data)
   steps.each do |step|
     if step.key?("uses") && !step["uses"].to_s.match?(PINNED_ACTION_RE)
       errors << "#{label}: step #{step["name"].inspect} must pin action to 40-hex SHA, got #{step["uses"].inspect}"
+    end
+    # Same pre-action env hole as in workflows: interpolation on a uses: step
+    # reaches the action unscreened by any run: validation script.
+    if step.key?("uses")
+      step_env = step["env"]
+      if step_env.is_a?(Hash) && step_env.values.any? { |v| v.to_s.include?("${{") }
+        errors << "#{label}: step #{step["name"].inspect} env must not interpolate unvalidated ${{ }} expressions on an action (uses:) step"
+      end
     end
     if step["uses"].to_s.downcase.start_with?("actions/checkout@") && step.dig("with", "persist-credentials") != false
       errors << "#{label}: step #{step["name"].inspect} actions/checkout must set persist-credentials: false"
@@ -246,6 +268,43 @@ assert_true(
     require_workflow_call: false
   ).empty?,
   "static top-level env must pass audit_workflow_or_template_doc"
+)
+
+# Static env on an action (uses:) step is legitimate and must pass.
+assert_true(
+  audit_workflow_or_template_doc(
+    "static-uses-step-env",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false }, "env" => { "CI" => "true" } }
+          ]
+        )
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "static env on a uses: step must pass audit_workflow_or_template_doc"
+)
+
+# Env indirection on a run: step is the sanctioned pattern (validated by the
+# run script itself) and must keep passing; only action steps are banned.
+assert_true(
+  audit_workflow_or_template_doc(
+    "run-step-env-indirection",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Check", "env" => { "CMD" => "${{ inputs.cmd }}" }, "run" => "bash --noprofile --norc -eo pipefail -c \"$CMD\"" }
+          ]
+        )
+      }
+    ),
+    require_workflow_call: false
+  ).empty?,
+  "env indirection on a run: step must pass audit_workflow_or_template_doc"
 )
 
 # Job-level concurrency that is itself SHA-keyed with non-cancelling main is compliant.
@@ -387,6 +446,32 @@ assert_true(
     "top-level-env-interpolation",
     valid_template_fixture.merge("env" => { "FOO" => "${{ inputs.cmd }}" }),
     "top-level env must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "step-env-on-uses-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false }, "env" => { "FOO" => "${{ inputs.cmd }}" } }
+          ]
+        )
+      }
+    ),
+    "env must not interpolate unvalidated ${{ }} expressions on an action (uses:) step"
+  ],
+  [
+    "step-env-on-uses-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false }, "env" => { "FOO" => "${{ matrix.cmd }}" } }
+          ]
+        )
+      }
+    ),
+    "env must not interpolate unvalidated ${{ }} expressions on an action (uses:) step"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -455,6 +540,15 @@ assert_true(
       )
     ),
     "persist-credentials: false"
+  ],
+  [
+    "composite-uses-step-env-interpolation",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false }, "env" => { "FOO" => "${{ inputs.cmd }}" } }]
+      )
+    ),
+    "env must not interpolate unvalidated ${{ }} expressions on an action (uses:) step"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
