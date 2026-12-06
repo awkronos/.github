@@ -429,7 +429,23 @@ end
 # password written into settings.xml, one input name over from the
 # already-gated `ssh-private-key:`/`password:` material on the auth
 # actions) passed with zero errors while the runner received the same
-# caller-supplied credential material unscreened. Keys are matched
+# caller-supplied credential material unscreened. The federation /
+# principal-selection spellings are the same hole one step further:
+# aws-actions/configure-aws-credentials' `role-to-assume:` names the
+# IAM role whose credentials the action assume-roles via STS and
+# exports to the job env/config (caller-selected privilege scope, one
+# input name over from the already-gated aws-* key triple on the same
+# action) and its `audience:` names the STS audience the OIDC
+# federation is validated against, while
+# google-github-actions/auth's `workload_identity_provider:` names the
+# Workload Identity Federation provider the action federates with to
+# mint its credentials and its `service_account:` names the service
+# account whose token is minted (caller-selected trust/principal, one
+# input name over from the already-gated `credentials:`/
+# `credentials_json:` on the same action). All four passed this audit
+# with zero errors while the action minted and wrote credentials for
+# a caller-chosen principal to the shared runner before any
+# validating run: script could screen the selection. Keys are matched
 # case-insensitively (action input names are case-insensitive, exactly
 # like the checkout keys above) and the ban is on presence, not
 # interpolation, matching the checkout gate: no shared template needs
@@ -439,7 +455,8 @@ end
 # with: wiring stays legitimate -- a bare `username:` or
 # `server-username:` (no secret beside it), setup-java's
 # `gpg-private-key-name:` (the keyring entry name, not material),
-# checkout's own `persist-credentials:` (a different key, matched
+# configure-aws-credentials' `aws-region:` (a residency label, not a
+# principal), checkout's own `persist-credentials:` (a different key, matched
 # exactly, not a substring) and cache `key:`/`restore-keys:` are not
 # credential material. actions/checkout steps are exempt here only
 # because their own dedicated block below already bans
@@ -451,6 +468,7 @@ CREDENTIAL_MATERIAL_WITH_KEYS = %w[
   aws-access-key-id aws-secret-access-key aws-session-token
   ssh-private-key private-key secrets secret-envs ssh
   credentials_json creds gpg-private-key gpg-passphrase server-password
+  role-to-assume audience workload_identity_provider service_account
 ].freeze
 
 def credential_with_errors(label, step, context)
@@ -955,7 +973,8 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         # client-secret:/aws-access-key-id:/aws-secret-access-key:/
         # aws-session-token:/ssh-private-key:/private-key:/secrets:/
         # secret-envs:/ssh:/credentials_json:/creds:/gpg-private-key:/
-        # gpg-passphrase:/server-password:)
+        # gpg-passphrase:/server-password:/role-to-assume:/audience:/
+        # workload_identity_provider:/service_account:)
         # input forwards caller-supplied credential material to the callee
         # (which declares it as an input and may write it to the runner --
         # .npmrc, git config, docker client config -- before any validating
@@ -1784,7 +1803,8 @@ assert_true(
   ["runner-temp-body-path", "peter-evans/create-or-update-comment@0057852bfaa89a56745cba8c7296529d2fc39830", { "body-path" => "${{ runner.temp }}/notes.md", "issue-number" => 42 }],
   ["static-build-push-builder-platforms", "docker/build-push-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "builder" => "default", "platforms" => "linux/amd64" }],
   ["static-upload-url", "actions/upload-release-asset@0057852bfaa89a56745cba8c7296529d2fc39830", { "upload_url" => "https://api.github.com/repos/awkronos/example/releases/1/assets" }],
-  ["nondestination-release-body-draft", "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", { "body" => "${{ inputs.release-notes }}", "draft" => "${{ inputs.draft }}" }]
+  ["nondestination-release-body-draft", "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", { "body" => "${{ inputs.release-notes }}", "draft" => "${{ inputs.draft }}" }],
+  ["static-aws-region", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", { "aws-region" => "us-east-1" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -3998,6 +4018,81 @@ assert_true(
     "must not specify credential-material with: gpg-private-key:"
   ],
   [
+    "aws-role-to-assume-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Configure AWS", "uses" => "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "role-to-assume" => "${{ inputs.role-arn }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: role-to-assume:"
+  ],
+  [
+    "aws-role-to-assume-static",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Configure AWS", "uses" => "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "role-to-assume" => "arn:aws:iam::123456789012:role/deploy" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: role-to-assume:"
+  ],
+  [
+    "aws-audience-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Configure AWS", "uses" => "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "audience" => "${{ inputs.sts-audience }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: audience:"
+  ],
+  [
+    "google-workload-identity-provider-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Authenticate to GCP", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "workload_identity_provider" => "${{ inputs.wif-provider }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: workload_identity_provider:"
+  ],
+  [
+    "google-service-account-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Authenticate to GCP", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "service_account" => "${{ inputs.gcp-service-account }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: service_account:"
+  ],
+  [
+    "google-service-account-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Authenticate to GCP", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "SERVICE_ACCOUNT" => "${{ matrix.gcp-service-account }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: service_account:"
+  ],
+  [
+    "job-with-credential-role-to-assume",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "role-to-assume" => "${{ inputs.role-arn }}" } }
+      }
+    ),
+    "must not specify credential-material with: role-to-assume:"
+  ],
+  [
     "step-args-static-override",
     valid_template_fixture.merge(
       "jobs" => {
@@ -5269,6 +5364,33 @@ assert_true(
       )
     ),
     "must not specify credential-material with: creds:"
+  ],
+  [
+    "composite-aws-role-to-assume-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Configure AWS", "uses" => "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "role-to-assume" => "${{ inputs.role-arn }}" } }]
+      )
+    ),
+    "must not specify credential-material with: role-to-assume:"
+  ],
+  [
+    "composite-google-workload-identity-provider-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Authenticate to GCP", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "workload_identity_provider" => "${{ inputs.wif-provider }}" } }]
+      )
+    ),
+    "must not specify credential-material with: workload_identity_provider:"
+  ],
+  [
+    "composite-google-service-account-case-variant",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Authenticate to GCP", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "Service_Account" => "${{ inputs.gcp-service-account }}" } }]
+      )
+    ),
+    "must not specify credential-material with: service_account:"
   ],
   [
     "composite-step-args-static-override",
