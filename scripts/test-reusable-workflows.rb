@@ -496,6 +496,21 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
       if job.key?("continue-on-error") && job["continue-on-error"] != false
         errors << "#{label}: job #{job_id} continue-on-error must be false (failure masking reports green on red)"
       end
+      # Job-level `environment:` selects the environment whose secrets the
+      # job receives and whose protection rules gate it. An
+      # expression-selected environment (`environment: ${{ inputs.environment }}`,
+      # `${{ matrix.env }}`, or a mapping whose name/url interpolates) lets
+      # caller/matrix context name ANY environment -- e.g. a production
+      # environment holding deploy secrets -- while the reusable author
+      # intended one specific environment, and selects the deployed url
+      # unscreened. The runner resolves it before any validating run: script
+      # can screen it, the same pre-execution selection hole already banned
+      # for shell:/working-directory:, one field over. Static names stay
+      # legitimate (bare string or mapping with static name/url); only
+      # ${{ }} interpolation anywhere in the environment value is banned.
+      if collect_strings(job["environment"]).any? { |s| s.include?("${{") }
+        errors << "#{label}: job #{job_id} environment must not interpolate unvalidated ${{ }} expressions (expression-selected environments expose any environment's secrets and bypass its protection rules)"
+      end
       steps = job["steps"].to_a
       steps.each do |step|
         errors.concat(case_variant_errors(label, step, STEP_STRUCTURAL_KEYS, "step #{step["name"].inspect}"))
@@ -736,6 +751,28 @@ assert_true(
   ).empty?,
   "step-level if: on optional steps must pass audit_workflow_or_template_doc"
 )
+
+# A static job environment (bare name, or name mapping with a static url) is
+# legitimate and must pass; only ${{ }} interpolation of the environment is
+# banned, because the expression selects which environment's secrets the job
+# receives before any validating run script can screen it.
+[
+  { "environment" => "staging" },
+  { "environment" => { "name" => "staging", "url" => "https://staging.example.invalid" } }
+].each_with_index do |env_job, idx|
+  assert_true(
+    audit_workflow_or_template_doc(
+      "static-environment-#{idx}",
+      valid_template_fixture.merge(
+        "jobs" => {
+          "verify" => valid_template_fixture.dig("jobs", "verify").merge(env_job)
+        }
+      ),
+      require_workflow_call: false
+    ).empty?,
+    "static job environment #{idx} must pass audit_workflow_or_template_doc"
+  )
+end
 
 # Static top-level env (no expression interpolation) is legitimate and must pass.
 assert_true(
@@ -1428,6 +1465,50 @@ assert_true(
       }
     ),
     "must not specify if:"
+  ],
+  [
+    "job-environment-inputs-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "environment" => "${{ inputs.environment }}"
+        )
+      }
+    ),
+    "environment must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-environment-matrix-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "environment" => "${{ matrix.env }}"
+        )
+      }
+    ),
+    "environment must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-environment-url-interpolation",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "environment" => { "name" => "production", "url" => "${{ inputs.url }}" }
+        )
+      }
+    ),
+    "environment must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "job-environment-name-interpolation-in-mapping",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "environment" => { "name" => "${{ format('prod-{0}', 'x') }}", "url" => "https://example.invalid" }
+        )
+      }
+    ),
+    "environment must not interpolate unvalidated ${{ }} expressions"
   ],
   [
     "job-continue-on-error-true",
