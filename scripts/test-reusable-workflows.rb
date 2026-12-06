@@ -1510,7 +1510,40 @@ end
 # stay matched case-insensitively, the hyphen/underscore
 # twins derive mechanically, and the shared function already
 # covers job-level reusable-call with: and composite steps.
-ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout sparse-checkout sparse-checkout-cone-mode prefix suffix latest results_format publish_results filter fetch-tags set-safe-directory show-progress ssh-strict ssh-user server store-dir external-repository-queries gist-id skip-token-revoke logout environment token-format architecture check-latest distribution dotnet-quality allow-prereleases lts allow-alpha dotnet-channel workloads python-arch freethreaded download-from-astral-mirror manifest-file venv-path checksum require-checksums java-package mvn-toolchain-vendor verify-signature verify-signature-public-key server-password-env-var server-username-env-var gpg-passphrase-env-var base-url server-url skip-queries post-processed-sarif-path subject-path predicate-path predicate predicate-type push-to-registry workdir config-inline ref sha matrix expect-error check_name debug-artifact-name debug-database-name subject-checksums sbom-path subject-version create-storage-record show-summary artifact-ids merge-multiple skip-decompress digest-mismatch aws-profile allowed-account-ids force-skip-oidc unset-current-credentials use-existing-credentials].freeze
+# The direct toolchain version-selection and artifact/cache
+# lifecycle spellings are the same binary-selection hole one
+# input name over from the already-gated `*-version-file:`
+# manifest inputs on the same setup actions. See the
+# self-test note for the full per-input rationale; in short,
+# the setup actions' direct `python-version:`/`go-version:`/
+# `java-version:`/`dotnet-version:`/`ruby-version:`/
+# `php-version:` inputs name the toolchain binary the action
+# downloads and the runner then executes (the direct twin of
+# the already-gated manifest-file spellings), upload-
+# artifact's `overwrite:` decides whether an existing
+# artifact of the same name is replaced by the caller-
+# selected upload and its `retention-days:` sets how long
+# the uploaded artifact is kept, and cache's `save-always:`
+# decides whether the cache is saved even when the key
+# already exists, letting a caller replace a trusted cache
+# entry later jobs restore and execute. All nine passed
+# this audit with zero errors while the runner downloaded
+# and executed caller-selected toolchain binaries, replaced
+# or short-lived caller-selected artifacts, and force-saved
+# a caller-selected cache entry unscreened. All nine now
+# hold to the sanctioned set (static selections stay
+# legitimate); keys stay matched case-insensitively, the
+# hyphen/underscore twins derive mechanically, and the
+# shared function already covers job-level reusable-call
+# with: and composite steps. setup-node's `node-version:`
+# stays out on purpose: the shared node reusable wires it
+# to `${{ inputs.node-version }}` whose default the
+# per-workflow contract pins to "24" (the sanctioned
+# fromJSON(inputs.runs-on) class), and the bare
+# `version:`/`cache:` spellings stay out for the
+# pnpm/setup-node wiring collision already documented
+# above.
+ACTION_WITH_DESTINATION_KEYS_BASE = %w[path dest cache-local-path tool-dir tool-bin-dir working-directory uv-venv node-version-file python-version-file package_json_file registry-url context dockerfile cache-from cache-to file outputs secret-files tags build-args build-contexts registry go-version-file jdkfile global-json-file images bake-file endpoint package-json-file cache_local_path version-file settings-path cache-directory source-url github-api-url files asset_path name pattern repository run-id body_path body-path tag_name target_commitish issue-number upload_url builder platforms go-download-base-url install-dir target network driver flavor branch base comment-id asset_name subject-name subject-digest image output-file config-file db-location http-proxy image-ref scan-ref cache-dir docker-host sbom vex config output template trivy-config input tf-vars trivyignores ignore-policy skip-dirs skip-files artifact-name severity exit-code severity-cutoff fail-build scan-type scanners security-checks vuln-type ignore-unfixed format limit-severities-for-sarif skip-setup-trivy tools languages queries quality-queries packs registries build-mode analysis-kinds source-root auto-config build test lint mk_all-check leanchecker nanoda axiom-audit mk_all-args test-args lint-args leanchecker-args nanoda-allow-sorry axiom-audit-allow axiom-audit-root lake-package-directory sarif_file sarif-file upload category checkout_path body-file docker-image target-file command args push load pull provenance attests skip-db-update skip-java-db-update skip-policy-update output-format only-fixed image-digest if-no-files-found driver-opts buildkitd-flags buildkitd-config buildkitd-config-inline mirror cosign-release output-dir run_install enable-cache fail_on_unmatched_files include-hidden-files create_credentials_file cleanup_credentials output-credentials no-cache severity-threshold fail-on-issues results_file jdk-file java-version-file mvn-repositories mvn-plugin-repositories mvn-mirrors iidfile metadata-file output-env-credentials cache-package-directories add-hosts allow sts-endpoint web-identity-token-file always-auth source set vars targets bake-target labels annotations call no-cache-filters allow-unsafe-pr-checkout sparse-checkout sparse-checkout-cone-mode prefix suffix latest results_format publish_results filter fetch-tags set-safe-directory show-progress ssh-strict ssh-user server store-dir external-repository-queries gist-id skip-token-revoke logout environment token-format architecture check-latest distribution dotnet-quality allow-prereleases lts allow-alpha dotnet-channel workloads python-arch freethreaded download-from-astral-mirror manifest-file venv-path checksum require-checksums java-package mvn-toolchain-vendor verify-signature verify-signature-public-key server-password-env-var server-username-env-var gpg-passphrase-env-var base-url server-url skip-queries post-processed-sarif-path subject-path predicate-path predicate predicate-type push-to-registry workdir config-inline ref sha matrix expect-error check_name debug-artifact-name debug-database-name subject-checksums sbom-path subject-version create-storage-record show-summary artifact-ids merge-multiple skip-decompress digest-mismatch aws-profile allowed-account-ids force-skip-oidc unset-current-credentials use-existing-credentials python-version go-version java-version dotnet-version ruby-version php-version overwrite retention-days save-always].freeze
 # Separator twins of the destination keys (see the CodeQL
 # result-delivery note above): the runner resolves `with:` names to
 # the same INPUT_* hand-off regardless of hyphen vs underscore
@@ -10730,6 +10763,80 @@ ATTEST_DOWNLOAD_AWS_FIXTURES = [
   ["aws-use-existing-credentials", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "use-existing-credentials", "use_existing_credentials", false]
 ].freeze
 ATTEST_DOWNLOAD_AWS_FIXTURES.each do |case_name, uses, key, twin, static_value|
+  step_cases = [["step-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { key => "${{ inputs.value }}" } }, key]]
+  step_cases << ["step-twin-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { twin => "${{ matrix.value }}" } }, twin] if twin
+  step_cases.each do |sub_name, step, expected_key|
+    bad_doc = valid_template_fixture.merge(
+      "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge("steps" => [step]) }
+    )
+    errs = audit_workflow_or_template_doc(sub_name, bad_doc, require_workflow_call: false)
+    assert_true(
+      errs.any? { |e| e.include?("with: #{expected_key} must not interpolate unvalidated ${{ }} expressions") },
+      "validator self-test #{sub_name} must catch with: #{expected_key} interpolation, got #{errs.inspect}"
+    )
+  end
+  job_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { key => "${{ inputs.value }}" } } }
+  )
+  errs = audit_workflow_or_template_doc("job-with-#{case_name}", job_doc, require_workflow_call: false)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test job-with-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  composite_doc = { "name" => "Composite Fixture", "description" => "Synthetic composite action fixture", "runs" => { "using" => "composite", "steps" => [{ "name" => "Step", "uses" => uses, "with" => { key => "${{ inputs.value }}" } }] } }
+  errs = audit_composite_action_doc("composite-#{case_name}", composite_doc)
+  assert_true(
+    errs.any? { |e| e.include?("with: #{key} must not interpolate unvalidated ${{ }} expressions") },
+    "validator self-test composite-#{case_name} must catch with: #{key} interpolation, got #{errs.inspect}"
+  )
+  static_doc = valid_template_fixture.merge(
+    "jobs" => { "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+      "steps" => [{ "name" => "Step", "uses" => uses, "with" => { key => static_value } }]
+    ) }
+  )
+  assert_true(
+    audit_workflow_or_template_doc("static-#{case_name}-ok", static_doc, require_workflow_call: false).empty?,
+    "validator self-test static-#{case_name}-ok must pass audit_workflow_or_template_doc"
+  )
+end
+
+# Self-test the direct toolchain version-selection and artifact/cache
+# lifecycle spellings (see the destination-list note above): the
+# setup actions' direct `*-version:` inputs name the toolchain binary
+# the action downloads and the runner then executes -- the direct
+# twin of the already-gated `*-version-file:` manifest inputs on the
+# same actions -- actions/upload-artifact's `overwrite:` decides
+# whether an existing artifact of the same name is replaced by the
+# caller-selected upload and its `retention-days:` sets how long the
+# uploaded artifact is kept, and actions/cache's `save-always:`
+# decides whether the cache is saved even when the key already
+# exists, letting a caller replace a trusted cache entry that later
+# jobs restore and execute. All nine passed this audit with zero
+# errors while the runner downloaded and executed a caller-selected
+# toolchain binary, replaced or short-lived a caller-selected
+# artifact, and force-saved a caller-selected cache entry
+# unscreened. All nine now hold to the sanctioned set (static
+# selections stay legitimate); keys stay matched case-insensitively,
+# the hyphen/underscore twins derive mechanically, and the shared
+# function already covers job-level reusable-call with: and
+# composite steps. setup-node's `node-version:` stays out on
+# purpose: the shared node reusable wires it to
+# `${{ inputs.node-version }}` whose default the per-workflow
+# contract pins to "24" (the sanctioned fromJSON(inputs.runs-on)
+# class), and the bare `version:`/`cache:` spellings stay out for
+# the pnpm/setup-node wiring collision already documented above.
+TOOLCHAIN_VERSION_ARTIFACT_CACHE_FIXTURES = [
+  ["setup-python-version", "actions/setup-python@a26af69be951a213d495a4c3e4e0fb9b9ee58f0c", "python-version", "python_version", "3.12"],
+  ["setup-go-version", "actions/setup-go@0057852bfaa89a56745cba8c7296529d2fc39830", "go-version", "go_version", "1.22"],
+  ["setup-java-version", "actions/setup-java@0057852bfaa89a56745cba8c7296529d2fc39830", "java-version", "java_version", "21"],
+  ["setup-dotnet-version", "actions/setup-dotnet@0057852bfaa89a56745cba8c7296529d2fc39830", "dotnet-version", "dotnet_version", "8.0.x"],
+  ["setup-ruby-version", "actions/setup-ruby@0057852bfaa89a56745cba8c7296529d2fc39830", "ruby-version", "ruby_version", "3.3"],
+  ["setup-php-version", "actions/setup-php@0057852bfaa89a56745cba8c7296529d2fc39830", "php-version", "php_version", "8.3"],
+  ["upload-artifact-overwrite", "actions/upload-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "overwrite", nil, false],
+  ["upload-artifact-retention-days", "actions/upload-artifact@0057852bfaa89a56745cba8c7296529d2fc39830", "retention-days", "retention_days", 30],
+  ["cache-save-always", "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", "save-always", "save_always", false]
+].freeze
+TOOLCHAIN_VERSION_ARTIFACT_CACHE_FIXTURES.each do |case_name, uses, key, twin, static_value|
   step_cases = [["step-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { key => "${{ inputs.value }}" } }, key]]
   step_cases << ["step-twin-#{case_name}", { "name" => "Step", "uses" => uses, "with" => { twin => "${{ matrix.value }}" } }, twin] if twin
   step_cases.each do |sub_name, step, expected_key|
