@@ -466,23 +466,80 @@ end
 # with zero errors while the action minted and wrote credentials
 # for a caller-chosen principal, or a caller-chosen privilege
 # attachment on one, to the shared runner before any validating
-# run: script could screen the selection. Keys are matched
-# case-insensitively (action input names are case-insensitive, exactly
-# like the checkout keys above) and the ban is on presence, not
-# interpolation, matching the checkout gate: no shared template needs
-# to set any action token (every action's default sourcing / the job's
-# own secrets wiring suffices), and a hardcoded token is as much runner
-# credential material as an interpolated one. Static non-credential
-# with: wiring stays legitimate -- a bare `username:` or
-# `server-username:` (no secret beside it), setup-java's
-# `gpg-private-key-name:` (the keyring entry name, not material),
-# configure-aws-credentials' `aws-region:` (a residency label, not a
-# principal), its `role-duration-seconds:`/`mask-aws-account-id:`
-# (session shape, not privilege), azure/login's `environment:`/
-# `allow-no-subscriptions:` (cloud shape, not principal) and
+# run: script could screen the selection. The
+# minted-credential scope spellings are the same hole one step further
+# still, and one of them is not an exact name at all. First, the exact
+# spellings one input name over from gated neighbours on the same
+# actions: configure-aws-credentials' `managed-session-policies:`
+# (its action.yml documents managed *session* policies -- the list of
+# managed policy ARNs attached to the assumed-role session, the real
+# spelling beside the already-gated `managed-policy-arns:`) decides
+# how much privilege the minted session carries, exactly like
+# `inline-session-policy:` one input name over on the same action;
+# google-github-actions/auth's `delegates:` (additional service
+# account emails for impersonation in the chain), its
+# `access_token_scopes:` (the OAuth scopes included in the generated
+# token -- caller-selected privilege scope of the minted token) and
+# its `access_token_subject:` (the email of a user to impersonate for
+# Domain-Wide Delegation -- caller-selected principal) do the same
+# for the GCP token the action mints and writes to the credentials
+# file, one input name over from the already-gated
+# `workload_identity_provider:`/`service_account:` on the same action,
+# while its `id_token_audience:` (the audience of the generated ID
+# token) is the separator twin of the already-gated `audience:` on
+# the same action; azure/login's `auth-type:` (SERVICE_PRINCIPAL vs
+# IDENTITY -- which principal type's credentials the action fetches)
+# is one input name over from the already-gated `client-id:`/
+# `tenant-id:` on the same action; actions/create-github-app-token's
+# `repositories:` (the repositories the installation token is granted
+# access to) and `enterprise:` (the enterprise account where the app
+# is installed, mutually exclusive with `owner:`/`repositories:`)
+# select the resource/principal scope of the minted installation
+# token, one input name over from the already-gated `app-id:` on the
+# same action; and docker/login-action's `registry-auth:` (raw
+# authentication to registries, defined as YAML objects -- credential
+# material in object form, beside the already-gated
+# `username:`/`password:` pair) and its `scope:` (the scope for the
+# authentication token) are the same credential hole on the docker
+# login action. All ten passed this audit with zero errors while the
+# action minted and wrote credentials for a caller-chosen principal,
+# resource scope or privilege attachment -- or raw registry
+# authentication -- to the shared runner before any validating
+# run: script could screen the selection. Second, and a different
+# shape again: create-github-app-token's token permission levels are
+# not one input but a `permission-*` family (`permission-contents:`,
+# `permission-issues:`, `permission-organization-administration:`,
+# and roughly sixty more in its action.yml, each "the level of
+# permission to grant the access token", read/write/admin) -- the
+# same caller-selected privilege scope as `managed-session-policies:`
+# one action over, except an exact-name list lags every new
+# permission the action adds, the same lag class this whole series
+# of extensions has been closing one name at a time. The gate
+# therefore also flags any `permission-` prefixed input name, matched
+# case-insensitively like every other key; a `permission-` input can
+# only be a token-permission level selection, so the prefix shape has
+# no legitimate non-credential instance to false-positive on. Keys
+# are matched case-insensitively (action input names are
+# case-insensitive, exactly like the checkout keys above) and the ban
+# is on presence, not interpolation, matching the checkout gate: no
+# shared template needs to set any action token (every action's
+# default sourcing / the job's own secrets wiring suffices), and a
+# hardcoded token is as much runner credential material as an
+# interpolated one. Static non-credential with: wiring stays
+# legitimate -- a bare `username:` or `server-username:` (no secret
+# beside it), setup-java's `gpg-private-key-name:` (the keyring entry
+# name, not material), configure-aws-credentials' `aws-region:` (a
+# residency label, not a principal), its `role-duration-seconds:`/
+# `mask-aws-account-id:` (session shape, not privilege),
+# google-github-actions/auth's `token_format:`/`access_token_lifetime:`/
+# `id_token_include_email:` (token shape: output format, duration and
+# claim inclusion, not scope or principal), azure/login's
+# `environment:`/`allow-no-subscriptions:`/`enable-AzPSSession:`/
+# `mask-client-id:` (cloud/session/masking shape, not principal) and
 # create-github-app-token's `owner:`/`skip-token-revoke:` (installation
-# shaping, not principal selection), checkout's own
-# `persist-credentials:` (a different key, matched
+# shaping, not principal selection) and docker/login-action's
+# `logout:`/`ecr:` (session/cloud shape, not credential material),
+# checkout's own `persist-credentials:` (a different key, matched
 # exactly, not a substring) and cache `key:`/`restore-keys:` are not
 # credential material. actions/checkout steps are exempt here only
 # because their own dedicated block below already bans
@@ -497,7 +554,16 @@ CREDENTIAL_MATERIAL_WITH_KEYS = %w[
   role-to-assume audience workload_identity_provider service_account
   inline-session-policy managed-policy-arns
   tenant-id client-id subscription-id app-id
+  managed-session-policies delegates access_token_scopes
+  access_token_subject id_token_audience auth-type
+  repositories enterprise registry-auth scope
 ].freeze
+
+# create-github-app-token's `permission-*` input family (see above):
+# every input whose name starts with this prefix selects a token
+# permission level, so the prefix itself -- not any one spelling -- is
+# the credential-material key.
+CREDENTIAL_PERMISSION_PREFIX = "permission-".freeze
 
 def credential_with_errors(label, step, context)
   with_node = step.is_a?(Hash) ? step["with"] : nil
@@ -505,7 +571,7 @@ def credential_with_errors(label, step, context)
 
   with_node.filter_map do |key, _value|
     canonical = key.to_s.downcase
-    next unless CREDENTIAL_MATERIAL_WITH_KEYS.include?(canonical)
+    next unless CREDENTIAL_MATERIAL_WITH_KEYS.include?(canonical) || canonical.start_with?(CREDENTIAL_PERMISSION_PREFIX)
 
     "#{label}: #{context} must not specify credential-material with: #{canonical}: (caller-supplied credential material is written to the shared runner by the action before any validating run script can screen it, the same credential hole the checkout token/ssh-key ban closed -- on this action)"
   end
@@ -1004,7 +1070,10 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
         # gpg-passphrase:/server-password:/role-to-assume:/audience:/
         # workload_identity_provider:/service_account:/inline-session-
         # policy:/managed-policy-arns:/tenant-id:/client-id:/
-        # subscription-id:/app-id:)
+        # subscription-id:/app-id:/managed-session-policies:/delegates:/
+        # access_token_scopes:/access_token_subject:/id_token_audience:/
+        # auth-type:/repositories:/enterprise:/registry-auth:/scope:/
+        # permission-* family)
         # input forwards caller-supplied credential material to the callee
         # (which declares it as an input and may write it to the runner --
         # .npmrc, git config, docker client config -- before any validating
@@ -1836,8 +1905,10 @@ assert_true(
   ["nondestination-release-body-draft", "softprops/action-gh-release@0057852bfaa89a56745cba8c7296529d2fc39830", { "body" => "${{ inputs.release-notes }}", "draft" => "${{ inputs.draft }}" }],
   ["static-aws-region", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", { "aws-region" => "us-east-1" }],
   ["static-aws-session-wiring", "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", { "role-duration-seconds" => "3600", "mask-aws-account-id" => "true" }],
-  ["static-azure-wiring", "azure/login@0057852bfaa89a56745cba8c7296529d2fc39830", { "environment" => "AzureUSGovernment", "allow-no-subscriptions" => "true" }],
-  ["static-app-token-wiring", "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", { "owner" => "awkronos", "skip-token-revoke" => "true" }]
+  ["static-azure-wiring", "azure/login@0057852bfaa89a56745cba8c7296529d2fc39830", { "environment" => "AzureUSGovernment", "allow-no-subscriptions" => "true", "enable-AzPSSession" => "true", "mask-client-id" => "true" }],
+  ["static-app-token-wiring", "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", { "owner" => "awkronos", "skip-token-revoke" => "true" }],
+  ["static-google-token-wiring", "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", { "token_format" => "access_token", "access_token_lifetime" => "3600s", "id_token_include_email" => "true" }],
+  ["static-docker-login-wiring", "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", { "logout" => "true", "ecr" => "true" }]
 ].each do |case_name, action_uses, with_inputs|
   assert_true(
     audit_workflow_or_template_doc(
@@ -4212,6 +4283,167 @@ assert_true(
     "must not specify credential-material with: tenant-id:"
   ],
   [
+    "aws-managed-session-policies-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Configure AWS", "uses" => "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "managed-session-policies" => "${{ inputs.policy-arns }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: managed-session-policies:"
+  ],
+  [
+    "aws-managed-session-policies-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Configure AWS", "uses" => "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "MANAGED-SESSION-POLICIES" => "arn:aws:iam::aws:policy/AdministratorAccess" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: managed-session-policies:"
+  ],
+  [
+    "gcp-delegates-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Authenticate to GCP", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "delegates" => "${{ inputs.delegates }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: delegates:"
+  ],
+  [
+    "gcp-access-token-scopes-static",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Authenticate to GCP", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "access_token_scopes" => "https://www.googleapis.com/auth/cloud-platform" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: access_token_scopes:"
+  ],
+  [
+    "gcp-access-token-subject-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Authenticate to GCP", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "access_token_subject" => "${{ inputs.subject }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: access_token_subject:"
+  ],
+  [
+    "gcp-id-token-audience-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Authenticate to GCP", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "id_token_audience" => "${{ inputs.aud }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: id_token_audience:"
+  ],
+  [
+    "azure-auth-type-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Azure login", "uses" => "azure/login@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "auth-type" => "${{ inputs.auth-type }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: auth-type:"
+  ],
+  [
+    "app-token-repositories-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "App token", "uses" => "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "repositories" => "${{ inputs.repos }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: repositories:"
+  ],
+  [
+    "app-token-enterprise-static",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "App token", "uses" => "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "enterprise" => "evil-enterprise" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: enterprise:"
+  ],
+  [
+    "app-token-permission-contents-static",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "App token", "uses" => "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "permission-contents" => "write" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: permission-contents:"
+  ],
+  [
+    "app-token-permission-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "App token", "uses" => "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "PERMISSION-ORGANIZATION-ADMINISTRATION" => "write" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: permission-organization-administration:"
+  ],
+  [
+    "docker-registry-auth-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Docker login", "uses" => "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "registry-auth" => "${{ inputs.registry-auth }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: registry-auth:"
+  ],
+  [
+    "docker-scope-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Docker login", "uses" => "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "scope" => "${{ inputs.scope }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: scope:"
+  ],
+  [
+    "job-with-credential-managed-session-policies",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "managed-session-policies" => "${{ inputs.policy-arns }}" } }
+      }
+    ),
+    "must not specify credential-material with: managed-session-policies:"
+  ],
+  [
+    "job-with-credential-permission-contents",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => { "permissions" => { "contents" => "read" }, "uses" => "evil/repo/.github/workflows/ci.yml@11d5960a326750d5838078e36cf38b85af677262", "with" => { "permission-contents" => "write" } }
+      }
+    ),
+    "must not specify credential-material with: permission-contents:"
+  ],
+  [
     "step-args-static-override",
     valid_template_fixture.merge(
       "jobs" => {
@@ -5537,6 +5769,42 @@ assert_true(
       )
     ),
     "must not specify credential-material with: app-id:"
+  ],
+  [
+    "composite-aws-managed-session-policies-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Configure AWS", "uses" => "aws-actions/configure-aws-credentials@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "managed-session-policies" => "${{ inputs.policy-arns }}" } }]
+      )
+    ),
+    "must not specify credential-material with: managed-session-policies:"
+  ],
+  [
+    "composite-gcp-delegates-case-variant",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Authenticate to GCP", "uses" => "google-github-actions/auth@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "DELEGATES" => "${{ inputs.delegates }}" } }]
+      )
+    ),
+    "must not specify credential-material with: delegates:"
+  ],
+  [
+    "composite-app-token-permission-issues-static",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "App token", "uses" => "actions/create-github-app-token@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "permission-issues" => "write" } }]
+      )
+    ),
+    "must not specify credential-material with: permission-issues:"
+  ],
+  [
+    "composite-docker-registry-auth-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Docker login", "uses" => "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "registry-auth" => "${{ inputs.registry-auth }}" } }]
+      )
+    ),
+    "must not specify credential-material with: registry-auth:"
   ],
   [
     "composite-step-args-static-override",
