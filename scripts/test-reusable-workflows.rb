@@ -73,6 +73,16 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
     errors << "#{label}: top-level permissions must be {contents: read}"
   end
 
+  # Top-level env applies to every step, including actions/checkout and the
+  # setup actions that run before any run: step, so it is held to the same
+  # rule as job-level env below: no ${{ }} interpolation of caller input.
+  # Previously top-level env passed the shared audit silently while the
+  # identical job-level pattern was forbidden.
+  top_env = data["env"]
+  if top_env.is_a?(Hash) && top_env.values.any? { |v| v.to_s.include?("${{") }
+    errors << "#{label}: top-level env must not interpolate unvalidated ${{ }} expressions before checkout/setup steps"
+  end
+
   if collect_strings(data).any? { |s| s.match?(HOSTED_RUNNER_RE) }
     errors << "#{label}: must not reference GitHub-hosted runner labels"
   end
@@ -228,6 +238,16 @@ assert_true(
   )
 end
 
+# Static top-level env (no expression interpolation) is legitimate and must pass.
+assert_true(
+  audit_workflow_or_template_doc(
+    "static-top-level-env",
+    valid_template_fixture.merge("env" => { "PIP_DISABLE_PIP_VERSION_CHECK" => "1", "PYTHONDONTWRITEBYTECODE" => "1" }),
+    require_workflow_call: false
+  ).empty?,
+  "static top-level env must pass audit_workflow_or_template_doc"
+)
+
 # Job-level concurrency that is itself SHA-keyed with non-cancelling main is compliant.
 job_conc_ok = valid_template_fixture.merge(
   "jobs" => {
@@ -362,6 +382,11 @@ assert_true(
       }
     ),
     "actions/checkout must set persist-credentials: false"
+  ],
+  [
+    "top-level-env-interpolation",
+    valid_template_fixture.merge("env" => { "FOO" => "${{ inputs.cmd }}" }),
+    "top-level env must not interpolate unvalidated ${{ }} expressions"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
