@@ -234,6 +234,45 @@ def action_with_destination_errors(label, with_node, context)
   end
 end
 
+# Action `with:` inputs that carry credential material (`token:`,
+# `github-token:`, `ssh-key:`/`ssh-known-hosts:`, `password:`) are the same
+# pre-action hole one field over from the destination gate above: the
+# action writes the material to the runner (setup-node writes its token
+# into .npmrc for private registries, github-script plumbs github-token
+# into its toolkit context, docker/login writes username/password into the
+# docker client config, any ssh-capable action writes key/known-hosts
+# files) before any validating run: script can screen it, on a shared
+# self-hosted pool whose filesystem and configs outlive the job. The
+# checkout gate bans `token:`/`ssh-key:` for actions/checkout only, so a
+# template spelling `token: ${{ inputs.npm-token }}` on a pinned
+# setup-node step, `github-token:` on github-script, or `password:` on
+# docker/login passed this audit with zero errors while the runner
+# received caller-supplied credential material unscreened -- the same
+# credential hole the checkout field ban closed, through every other
+# action. Keys are matched case-insensitively (action input names are
+# case-insensitive, exactly like the checkout keys above) and the ban is
+# on presence, not interpolation, matching the checkout gate: no shared
+# template needs to set any action token (every action's default sourcing
+# / the job's own secrets wiring suffices), and a hardcoded token is as
+# much runner credential material as an interpolated one. Static
+# non-credential with: wiring stays legitimate. actions/checkout steps
+# are exempt here only because their own dedicated block below already
+# bans token:/ssh-key: with checkout-specific messages (and gains
+# ssh-known-hosts:/github-server-url: in this same change).
+CREDENTIAL_MATERIAL_WITH_KEYS = %w[token github-token ssh-key ssh-known-hosts password].freeze
+
+def credential_with_errors(label, step, context)
+  with_node = step.is_a?(Hash) ? step["with"] : nil
+  return [] unless with_node.is_a?(Hash)
+
+  with_node.filter_map do |key, _value|
+    canonical = key.to_s.downcase
+    next unless CREDENTIAL_MATERIAL_WITH_KEYS.include?(canonical)
+
+    "#{label}: #{context} must not specify credential-material with: #{canonical}: (caller-supplied credential material is written to the shared runner by the action before any validating run script can screen it, the same credential hole the checkout token/ssh-key ban closed -- on this action)"
+  end
+end
+
 # `timeout-minutes:` is evaluated by the runner before a job/step starts
 # (and holds the runner slot for its whole lifetime), exactly like the
 # shell:/working-directory:/runs-on: fields already gated above -- yet it
@@ -775,6 +814,15 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
             errors << "#{label}: step #{step["name"].inspect} env must not interpolate unvalidated ${{ }} expressions on an action (uses:) step"
           end
           errors.concat(action_with_destination_errors(label, step["with"], "step #{step["name"].inspect}"))
+          # Credential-material with: keys (token/github-token/ssh-key/
+          # ssh-known-hosts/password) on non-checkout actions: the checkout
+          # gate below bans token:/ssh-key: for actions/checkout only, so
+          # the same material on setup-node/github-script/docker-login
+          # passed silently until this generic gate. Checkout steps are
+          # exempt here (their dedicated block covers them).
+          unless step["uses"].to_s.downcase.start_with?("actions/checkout@")
+            errors.concat(credential_with_errors(label, step, "step #{step["name"].inspect}"))
+          end
         end
         # GitHub resolves owner/repo case-insensitively, so detect checkout
         # case-insensitively or Actions/Checkout@<sha> bypasses this gate.
@@ -818,6 +866,12 @@ def audit_workflow_or_template_doc(label, data, require_workflow_call: true)
             end
             if checkout_keys.include?("ssh-key")
               errors << "#{label}: step #{step["name"].inspect} must not override checkout ssh-key: (caller-supplied key material is written to the shared runner filesystem before any validating run script can screen it)"
+            end
+            if checkout_keys.include?("ssh-known-hosts")
+              errors << "#{label}: step #{step["name"].inspect} must not override checkout ssh-known-hosts: (caller-supplied known-hosts material is written to the shared runner filesystem before any validating run script can screen it)"
+            end
+            if checkout_keys.include?("github-server-url")
+              errors << "#{label}: step #{step["name"].inspect} must not override checkout github-server-url: (caller-selected clone server redirects checkout -- and its token auth -- to a caller-chosen host, bypassing the pinned code-source audit)"
             end
           end
         end
@@ -891,6 +945,11 @@ def audit_composite_action_doc(label, data)
         errors << "#{label}: step #{step["name"].inspect} env must not interpolate unvalidated ${{ }} expressions on an action (uses:) step"
       end
       errors.concat(action_with_destination_errors(label, step["with"], "step #{step["name"].inspect}"))
+      # Same credential-material hole as in workflows (checkout steps
+      # exempt: their dedicated block below covers them).
+      unless step["uses"].to_s.downcase.start_with?("actions/checkout@")
+        errors.concat(credential_with_errors(label, step, "step #{step["name"].inspect}"))
+      end
     end
     if step["uses"].to_s.downcase.start_with?("actions/checkout@") && step.dig("with", "persist-credentials") != false
       errors << "#{label}: step #{step["name"].inspect} actions/checkout must set persist-credentials: false"
@@ -919,6 +978,12 @@ def audit_composite_action_doc(label, data)
         end
         if checkout_keys.include?("ssh-key")
           errors << "#{label}: step #{step["name"].inspect} must not override checkout ssh-key: (caller-supplied key material is written to the shared runner filesystem before any validating run script can screen it)"
+        end
+        if checkout_keys.include?("ssh-known-hosts")
+          errors << "#{label}: step #{step["name"].inspect} must not override checkout ssh-known-hosts: (caller-supplied known-hosts material is written to the shared runner filesystem before any validating run script can screen it)"
+        end
+        if checkout_keys.include?("github-server-url")
+          errors << "#{label}: step #{step["name"].inspect} must not override checkout github-server-url: (caller-selected clone server redirects checkout -- and its token auth -- to a caller-chosen host, bypassing the pinned code-source audit)"
         end
       end
     end
@@ -2589,6 +2654,100 @@ assert_true(
       }
     ),
     "with: registry-url must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "checkout-ssh-known-hosts-literal",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "ssh-known-hosts" => "evil.example.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ" } }
+          ]
+        )
+      }
+    ),
+    "must not override checkout ssh-known-hosts:"
+  ],
+  [
+    "checkout-github-server-url-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "github-server-url" => "${{ inputs.server-url }}" } }
+          ]
+        )
+      }
+    ),
+    "must not override checkout github-server-url:"
+  ],
+  [
+    "checkout-ssh-known-hosts-server-url-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [
+            { "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "SSH-KNOWN-HOSTS" => "evil.example.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ", "GitHub-Server-URL" => "${{ inputs.server-url }}" } }
+          ]
+        )
+      }
+    ),
+    "must not override checkout ssh-known-hosts:"
+  ],
+  [
+    "setup-node-token-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node.js", "uses" => "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", "with" => { "token" => "${{ inputs.npm-token }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: token:"
+  ],
+  [
+    "setup-node-token-literal",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node.js", "uses" => "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", "with" => { "token" => "hardcoded-token" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: token:"
+  ],
+  [
+    "github-script-github-token-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Script", "uses" => "actions/github-script@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "github-token" => "${{ inputs.tok }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: github-token:"
+  ],
+  [
+    "docker-login-password-expression",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Docker login", "uses" => "docker/login-action@0057852bfaa89a56745cba8c7296529d2fc39830", "with" => { "username" => "ci", "password" => "${{ inputs.docker-pw }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: password:"
+  ],
+  [
+    "setup-node-token-case-variant",
+    valid_template_fixture.merge(
+      "jobs" => {
+        "verify" => valid_template_fixture.dig("jobs", "verify").merge(
+          "steps" => [{ "name" => "Setup Node.js", "uses" => "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", "with" => { "TOKEN" => "${{ inputs.npm-token }}" } }]
+        )
+      }
+    ),
+    "must not specify credential-material with: token:"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_workflow_or_template_doc(case_name, bad_doc, require_workflow_call: false)
@@ -3459,6 +3618,33 @@ assert_true(
       )
     ),
     "with: registry-url must not interpolate unvalidated ${{ }} expressions"
+  ],
+  [
+    "composite-checkout-ssh-known-hosts-literal",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "ssh-known-hosts" => "evil.example.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ" } }]
+      )
+    ),
+    "must not override checkout ssh-known-hosts:"
+  ],
+  [
+    "composite-checkout-github-server-url-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Checkout", "uses" => "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with" => { "persist-credentials" => false, "github-server-url" => "${{ inputs.server-url }}" } }]
+      )
+    ),
+    "must not override checkout github-server-url:"
+  ],
+  [
+    "composite-setup-node-token-expression",
+    valid_composite_fixture.merge(
+      "runs" => valid_composite_fixture.fetch("runs").merge(
+        "steps" => [{ "name" => "Setup", "uses" => "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020", "with" => { "token" => "${{ inputs.npm-token }}" } }]
+      )
+    ),
+    "must not specify credential-material with: token:"
   ]
 ].each do |case_name, bad_doc, expected_msg|
   errs = audit_composite_action_doc(case_name, bad_doc)
